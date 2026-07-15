@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8"/>
+  <title>Agent Platform 调试页</title>
+  <style>
+    :root { --bg:#0f1117; --panel:#1a1d27; --accent:#5b8def; --text:#e8eaed; --muted:#9aa0a6; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: "Segoe UI", system-ui, sans-serif; background:var(--bg); color:var(--text); min-height:100vh; }
+    header { padding:16px 24px; border-bottom:1px solid #2a2f3a; display:flex; align-items:center; gap:12px; }
+    header h1 { margin:0; font-size:18px; font-weight:600; }
+    .badge { font-size:11px; background:#2a3550; color:var(--accent); padding:2px 8px; border-radius:4px; }
+    main { display:grid; grid-template-columns:280px 1fr; height:calc(100vh - 57px); }
+    aside { background:var(--panel); padding:16px; border-right:1px solid #2a2f3a; overflow:auto; }
+    section { display:flex; flex-direction:column; }
+    label { display:block; font-size:12px; color:var(--muted); margin-bottom:4px; }
+    input, select, textarea { width:100%; background:#12151c; border:1px solid #2a2f3a; color:var(--text); border-radius:6px; padding:8px; margin-bottom:12px; font-size:13px; }
+    button { background:var(--accent); color:#fff; border:none; border-radius:6px; padding:10px 16px; cursor:pointer; font-size:13px; width:100%; }
+    button:disabled { opacity:.5; cursor:not-allowed; }
+    #events { flex:1; overflow:auto; padding:16px; font-family:Consolas,monospace; font-size:12px; line-height:1.6; }
+    .evt { margin-bottom:8px; padding:8px 10px; border-radius:6px; background:#12151c; border-left:3px solid #2a2f3a; }
+    .evt.thought { border-color:#7c6fef; }
+    .evt.tool_call { border-color:#f0a500; }
+    .evt.tool_result { border-color:#34a853; }
+    .evt.token { border-color:#5b8def; display:inline; padding:2px 0; background:transparent; }
+    .evt.done { border-color:#34a853; }
+    .evt.error { border-color:#ea4335; }
+    .evt-type { color:var(--muted); font-size:11px; }
+    #answer { padding:16px; border-top:1px solid #2a2f3a; min-height:80px; white-space:pre-wrap; }
+    .hint { font-size:11px; color:var(--muted); margin-top:8px; }
+  </style>
+</head>
+<body>
+<header>
+  <h1>Agent Platform</h1>
+  <span class="badge">SSE 调试</span>
+</header>
+<main>
+  <aside>
+    <label>Agent ID</label>
+    <input id="agentId" type="number" value="1"/>
+    <label>Session ID（留空自动创建）</label>
+    <input id="sessionId" placeholder="可选"/>
+    <label>消息</label>
+    <textarea id="message" rows="4">帮我算一下 (2+3)*4</textarea>
+    <button id="sendBtn" onclick="sendChat()">发送</button>
+    <p class="hint">需先启动 Go 引擎(:50051) 与 Java 后台(:8080)，并在 DB 中创建并发布 Agent。</p>
+  </aside>
+  <section>
+    <div id="events"></div>
+    <div id="answer"></div>
+  </section>
+</main>
+<script>
+  let currentSession = '';
+  let answerBuf = '';
+
+  async function sendChat() {
+    const btn = document.getElementById('sendBtn');
+    btn.disabled = true;
+    document.getElementById('events').innerHTML = '';
+    document.getElementById('answer').textContent = '';
+    answerBuf = '';
+
+    const body = {
+      agentId: Number(document.getElementById('agentId').value),
+      sessionId: document.getElementById('sessionId').value || currentSession || null,
+      message: document.getElementById('message').value
+    };
+
+    const resp = await fetch('/api/v1/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Accept': 'text/event-stream' },
+      body: JSON.stringify(body)
+    });
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let eventName = 'message';
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop();
+      for (const line of lines) {
+        if (line.startsWith('event:')) {
+          eventName = line.slice(6).trim();
+        } else if (line.startsWith('data:')) {
+          const data = line.slice(5).trim();
+          handleEvent(eventName, data);
+        }
+      }
+    }
+    btn.disabled = false;
+  }
+
+  function handleEvent(type, data) {
+    const el = document.getElementById('events');
+    if (type === 'session') {
+      const obj = JSON.parse(data);
+      currentSession = obj.session_id;
+      document.getElementById('sessionId').value = currentSession;
+      return;
+    }
+    if (type === 'token') {
+      const obj = JSON.parse(data);
+      answerBuf += obj.content || '';
+      document.getElementById('answer').textContent = answerBuf;
+      return;
+    }
+    if (type === 'done') {
+      const obj = JSON.parse(data);
+      if (obj.final_answer) {
+        document.getElementById('answer').textContent = obj.final_answer;
+      }
+    }
+    const div = document.createElement('div');
+    div.className = 'evt ' + type;
+    div.innerHTML = `<span class="evt-type">${type}</span> ${escapeHtml(data)}`;
+    el.appendChild(div);
+    el.scrollTop = el.scrollHeight;
+  }
+
+  function escapeHtml(s) {
+    return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  }
+</script>
+</body>
+</html>

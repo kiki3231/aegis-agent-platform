@@ -1,0 +1,101 @@
+syntax = "proto3";
+
+package agent.v1;
+
+option go_package = "github.com/agent-platform/agent-engine/api/agentpb;agentpb";
+option java_multiple_files = true;
+option java_package = "com.agentplatform.admin.grpc";
+option java_outer_classname = "AgentProto";
+
+// AgentEngine 是 Go 调度引擎对外暴露的 gRPC 服务。
+// Java 管理后台作为 client 调用，Chat 采用 server streaming 逐事件返回。
+service AgentEngine {
+  // 发起一次对话执行，事件流式返回（thought / tool_call / tool_result / confirm_request / token / done / error）
+  rpc Chat(AgentRequest) returns (stream AgentEvent);
+
+  // 用户主动终止会话（级联取消引擎侧所有下游调用）
+  rpc CancelSession(SessionRef) returns (Empty);
+
+  // 危险工具 human-in-the-loop：用户对 confirm_request 事件的应答
+  rpc ConfirmToolCall(ToolConfirmation) returns (Empty);
+}
+
+message AgentRequest {
+  string session_id = 1;          // admin 侧创建的会话 ID
+  string agent_id = 2;
+  int32 agent_version = 3;
+  string user_message = 4;        // 本轮用户输入
+  AgentDefinition definition = 5; // admin 从 DB 加载后随请求下发，引擎无需回查
+  repeated HistoryMessage history = 6; // 历史消息（admin 落库后回放给引擎）
+  string trace_id = 7;            // 关联 EvalOps 链路
+}
+
+// Agent 版本化定义（对应 agent_versions 表）
+message AgentDefinition {
+  string system_prompt = 1;
+  string model = 2;
+  double temperature = 3;
+  repeated int64 tool_ids = 4;     // 引擎从注册表(etcd/内置)解析
+  repeated int64 kb_ids = 5;       // 知识库 ID，启用 knowledge_search 工具
+  string mode = 6;                 // single / supervisor
+  int32 max_iterations = 7;        // ReAct 循环上限，默认 10
+  repeated string mcp_servers = 8; // 勾选的 MCP Server 名称
+  repeated WorkerRef workers = 9;  // supervisor 模式下的 worker 列表
+}
+
+// supervisor 模式下可委派的 worker Agent
+message WorkerRef {
+  string agent_id = 1;
+  int32 agent_version = 2;
+  string name = 3;        // delegate_to_{name}
+  string description = 4; // 供 supervisor LLM 决策的能力描述
+  AgentDefinition definition = 5;
+}
+
+message HistoryMessage {
+  string role = 1;    // user / assistant / tool
+  string content = 2;
+  string tool_calls_json = 3;   // assistant 消息附带的 tool_calls（JSON）
+  string tool_call_id = 4;      // tool 消息对应的 call id
+}
+
+message AgentEvent {
+  string session_id = 1;
+  EventType type = 2;
+  // data 为 JSON 载荷，各事件类型结构：
+  //   THOUGHT:          {"iteration":1,"content":"..."}
+  //   TOOL_CALL:        {"call_id":"...","tool":"...","arguments":{...}}
+  //   TOOL_RESULT:      {"call_id":"...","tool":"...","result":"...","error":"","duration_ms":123}
+  //   CONFIRM_REQUEST:  {"call_id":"...","tool":"...","arguments":{...},"timeout_seconds":60}
+  //   TOKEN:            {"content":"..."}
+  //   DONE:             {"final_answer":"...","iterations":3,"token_usage":{"prompt":1,"completion":2,"total":3}}
+  //   ERROR:            {"code":"TIMEOUT|LLM_ERROR|CANCELLED|INTERNAL","message":"..."}
+  string data = 3;
+  int64 timestamp_ms = 4;
+  // supervisor 模式下标识事件来源（空 = supervisor 本体，否则为 worker 名称）
+  string agent_name = 5;
+
+  enum EventType {
+    EVENT_TYPE_UNSPECIFIED = 0;
+    THOUGHT = 1;
+    TOOL_CALL = 2;
+    TOOL_RESULT = 3;
+    CONFIRM_REQUEST = 4;
+    TOKEN = 5;
+    DONE = 6;
+    ERROR = 7;
+  }
+}
+
+message SessionRef {
+  string session_id = 1;
+}
+
+message ToolConfirmation {
+  string session_id = 1;
+  string call_id = 2;
+  bool approved = 3;
+  string reason = 4; // 拒绝原因（会作为 observation 回给 LLM）
+}
+
+message Empty {}

@@ -1,0 +1,24 @@
+package com.agentplatform.admin.config;
+
+import org.springframework.boot.autoconfigure.data.redis.RedisProperties;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.data.redis.connection.RedisConnectionFactory;
+import org.springframework.data.redis.connection.RedisStandaloneConfiguration;
+import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
+
+/**
+ * Redis 连接工厂。连接失败时不阻塞启动，ChatService 会降级跳过分布式锁。
+ */
+@Configuration
+public class RedisConfig {
+
+    @Bean
+    public RedisConnectionFactory redisConnectionFactory(RedisProperties props) {
+        RedisStandaloneConfiguration cfg = new RedisStandaloneConfiguration(props.getHost(), props.getPort());
+        if (props.getPassword() != null) {
+            cfg.setPassword(props.getPassword());
+        }
+        return new LettuceConnectionFactory(cfg);
+    }
+}

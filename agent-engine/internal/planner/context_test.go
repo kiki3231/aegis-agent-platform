@@ -1,0 +1,58 @@
+package planner
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/agent-platform/agent-engine/internal/llm"
+)
+
+func TestCompactUnderBudgetNoChange(t *testing.T) {
+	cm := NewContextManager(24000, 0.7, nil)
+	msgs := []llm.Message{
+		{Role: "system", Content: "你是助手"},
+		{Role: "user", Content: "你好"},
+	}
+	out := cm.Compact(context.Background(), "s1", msgs)
+	if len(out) != 2 {
+		t.Fatalf("预算内不应压缩，得到 %d 条", len(out))
+	}
+}
+
+func TestCompactOverBudget(t *testing.T) {
+	store := NewMemoryResultStore()
+	cm := NewContextManager(100, 0.7, store) // 极小预算强制触发
+
+	long := strings.Repeat("工具返回的很长内容", 100)
+	msgs := []llm.Message{
+		{Role: "system", Content: "你是助手"},
+		{Role: "user", Content: "查一下"},
+		{Role: "assistant", ToolCalls: []llm.ToolCall{{ID: "c1", Function: llm.FunctionCall{Name: "http_request", Arguments: `{"url":"http://a"}`}}}},
+		{Role: "tool", Content: long, ToolCallID: "c1"},
+		// 最近 6 条保护区
+		{Role: "user", Content: "m1"}, {Role: "assistant", Content: "r1"},
+		{Role: "user", Content: "m2"}, {Role: "assistant", Content: "r2"},
+		{Role: "user", Content: "m3"}, {Role: "assistant", Content: "r3"},
+	}
+	out := cm.Compact(context.Background(), "s1", msgs)
+
+	if out[0].Role != "system" {
+		t.Fatal("system prompt 必须保留在首位")
+	}
+	// 压缩后：system + 摘要 + 最近6条
+	if len(out) != 8 {
+		t.Fatalf("期望 8 条，得到 %d", len(out))
+	}
+	if !strings.Contains(out[1].Content, "toolresult:s1:") {
+		t.Errorf("摘要应包含外置引用 key: %s", clip(out[1].Content, 200))
+	}
+	// 完整结果应已外置
+	if v, err := store.Load(context.Background(), "toolresult:s1:3"); err != nil || v != long {
+		t.Errorf("完整工具结果应存入 store")
+	}
+	// 最近消息不动
+	if out[len(out)-1].Content != "r3" {
+		t.Errorf("保护区消息不应被压缩")
+	}
+}

@@ -1,0 +1,39 @@
+# Build artifacts
+agent-admin/target/
+agent-engine/bin/
+bin/
+dist/
+build/
+coverage/
+
+# Test and profiling output
+*.test
+*.out
+*.prof
+coverage.*
+
+# Local runtime data
+data/postgres/
+data/redis/
+data/kafka/
+data/etcd/
+*.pid
+*.log
+
+# Secrets and local overrides
+.env
+.env.*
+!.env.example
+application-local.yml
+application-local.yaml
+
+# IDE and OS files
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Isolated worktrees
+.worktrees/
+worktrees/
