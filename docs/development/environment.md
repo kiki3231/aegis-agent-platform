@@ -31,10 +31,10 @@ Copy-Item .env.example .env
 
 ## 基础设施版本
 
-- PostgreSQL 16 + pgvector
-- Redis 7
-- etcd 3.5
-- Kafka 3.7
+- PostgreSQL 16 + pgvector 0.8.1
+- Redis 7.4.6
+- etcd 3.5.32
+- Kafka 3.7.2
 - Prometheus 3.13.1
 - Grafana 13.1.0
 

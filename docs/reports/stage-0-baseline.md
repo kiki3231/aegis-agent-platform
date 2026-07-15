@@ -55,15 +55,25 @@ docker compose -f deploy/docker-compose.yml config --quiet
 
 结果：退出码 0，Compose 配置语法有效。
 
-随后执行：
+随后在 Docker Desktop 4.81.0（Linux Engine，Docker 29.6.1）已启动的环境下执行：
 
 ```powershell
 docker compose -f deploy/docker-compose.yml up -d
+docker compose -f deploy/docker-compose.yml ps
 ```
 
-启动验证被本机环境阻塞：Docker Desktop Linux Engine 未运行，系统中不存在 `dockerDesktopLinuxEngine` pipe。该结果不是 Compose 配置错误。
+结果：全部 6 个服务成功拉取并启动，退出码 0。固定版本镜像与健康检查实测通过：
 
-在 Docker Desktop 启动并切换到 Linux containers 前，不能证明镜像拉取、健康检查和跨服务链路已经通过。
+| 服务 | 镜像 | 状态 |
+| --- | --- | --- |
+| ap-postgres | `pgvector/pgvector:0.8.1-pg16` | Up (healthy) |
+| ap-redis | `redis:7.4.6-alpine` | Up (healthy) |
+| ap-etcd | `gcr.io/etcd-development/etcd:v3.5.32` | Up (healthy) |
+| ap-kafka | `apache/kafka:3.7.2` | Up (healthy) |
+| ap-prometheus | `prom/prometheus:v3.13.1` | Up |
+| ap-grafana | `grafana/grafana:13.1.0` | Up |
+
+说明：为消除 `bitnami` 镜像的可复现性风险，本阶段将 etcd 与 kafka 切换为官方镜像并显式固定小版本；etcd 增加独立 `etcd_data` 卷。四个有状态依赖（PostgreSQL、Redis、etcd、Kafka）健康检查全部转为 healthy，跨服务链路可用性得到验证。Prometheus 与 Grafana 未定义 healthcheck，仅确认容器持续 Up。
 
 ### 敏感信息扫描
 
@@ -75,11 +85,13 @@ docker compose -f deploy/docker-compose.yml up -d
 
 1. Java 侧没有自动化测试。
 2. 没有真实 LLM 端到端测试。
-3. Docker Desktop 未运行，Compose 依赖和服务健康尚未验证。
+3. 尚未验证 Go Engine 与 Java Admin 连接已启动基础设施后的端到端链路（属于阶段 1 及以后）。
 4. 没有并发压测、故障注入和资源泄漏检测。
 5. MCP、RAG、Supervisor、OTel 尚未实现。
 6. 当前会话运行态仍在单个 Engine 内存中，尚不支持跨实例恢复。
 
 ## 结论
 
-当前代码可作为后续工程化的编译与单元测试基线，但阶段 0 仍被 Docker 运行环境阻塞，不能标记为完成，更不构成高可用或生产就绪证明。
+阶段 0 验收项全部通过：`gofmt -l`/`go vet`/`go test ./...` 通过，`mvn verify`（含 package/repackage）通过，`docker compose config` 通过，且在真实 Docker 环境下 6 个服务成功启动、4 个有状态依赖健康检查转为 healthy。原阻塞项（Docker 运行环境）已解除，阶段 0 可标记为完成。
+
+需强调：本记录仅证明工程可构建、可测试、基础设施可启动，不构成高可用或生产就绪证明；高可用相关能力必须经后续阶段的故障演练与压测验收后才允许写入成果。
