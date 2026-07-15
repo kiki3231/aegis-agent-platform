@@ -1,78 +1,169 @@
-# Agent 编排平台
+# Aegis Agent Platform
 
-Go 调度引擎 + Java 管理后台，支持 ReAct 工具调用、MCP、多 Agent、RAG。
+`Aegis` 意为“守护之盾”。项目目标是把 Agent 的工具调用、超时、重试、审计和恢复能力沉淀为可复用的执行控制面，而不是仅封装一次 LLM API 调用。
+
+项目采用 Go 执行引擎与 Java 控制面的双语言架构，面向后端 / Agent 平台工程实践。
+
+## 当前真实能力
+
+已经实现：
+
+- 单 Agent ReAct 循环。
+- 最大循环次数、重复工具调用检测和收敛指令。
+- 工具并发执行、独立超时、受控重试和级联取消。
+- calculator、只读 HTTP 两个内置工具。
+- gRPC server streaming 与 Java SSE 桥接。
+- Agent CRUD、版本发布和会话消息落库。
+- Redis 上下文结果外置和会话并发锁。
+- etcd 动态 HTTP 工具注册。
+- PostgreSQL、Redis、etcd、Kafka、Prometheus、Grafana 的本地 Compose 配置。
+
+尚未实现：
+
+- 跨 Engine 实例的运行中会话恢复。
+- 持久化事件流、请求幂等和副作用工具去重。
+- MCP client、RAG 入库与检索、Supervisor-Worker。
+- 完整 OTel、业务指标、压测和故障演练。
+- 面向生产环境的认证授权和 Secret 管理。
+
+因此当前版本是可演示的早期 MVP，不应描述为已经生产就绪。
 
 ## 目录结构
 
+```text
+.
+├── agent-engine/   # Go：Agent 执行引擎
+├── agent-admin/    # Java：管理面与 SSE 网关
+├── proto/          # gRPC 协议
+├── data/           # PostgreSQL 建表和演示数据
+├── deploy/         # Docker Compose 与 Prometheus 配置
+├── docs/           # 实施计划、开发规范和验证报告
+└── tips/           # Windows 与本地依赖排障说明
 ```
-agent-platform/
-  agent-engine/     # Go 调度引擎
-  agent-admin/      # Java 管理后台
-  agent-ingest/     # 知识库入库 worker（阶段6）
-  proto/            # gRPC 定义
-  deploy/           # Docker Compose + init.sql
-  data/             # 建表 SQL 备份（Docker 失败时手动执行）
-  tips/             # 需用户自行处理的问题说明
-```
+
+## 环境要求
+
+- Go 1.25.x
+- JDK 17
+- Maven 3.9+
+- Docker Engine / Docker Desktop 25+
+- Docker Compose v2
+
+完整说明见 [开发环境基线](docs/development/environment.md)。
 
 ## 快速启动
 
-### 1. 基础设施（需 Docker Desktop 运行中）
+### 1. 准备本地配置
 
 ```powershell
-cd deploy
-docker compose up -d
+Copy-Item .env.example .env
 ```
 
-若失败见 [tips/docker-setup.md](tips/docker-setup.md)，建表 SQL 在 `data/init.sql`。
+修改 `.env` 中的默认密码。`.env` 不会被 Git 跟踪。
 
-### 2. Go 引擎
+### 2. 启动基础设施
 
 ```powershell
-cd agent-engine
+docker compose -f deploy/docker-compose.yml up -d
+docker compose -f deploy/docker-compose.yml ps
+```
+
+### 3. 启动 Go Engine
+
+```powershell
+Set-Location agent-engine
 go run ./cmd
-# gRPC :50051  metrics :9091
 ```
 
-### 3. Java 管理后台
+默认监听：
+
+- gRPC：`localhost:50051`
+- Prometheus metrics：`localhost:9091/metrics`
+
+未配置 `LLM_BASE_URL` 和 `LLM_API_KEY` 时使用 Mock LLM。
+
+### 4. 启动 Java Admin
 
 ```powershell
-cd agent-admin
+Set-Location agent-admin
 mvn spring-boot:run
-# HTTP :8080  调试页 http://localhost:8080/debug.html
 ```
 
-### 4. 创建演示 Agent（需 PostgreSQL 已建表）
+默认监听：
+
+- HTTP：`http://localhost:8080`
+- 调试页：`http://localhost:8080/debug.html`
+- Actuator：`http://localhost:8080/actuator/health`
+
+### 5. 创建演示 Agent
 
 ```powershell
-# 创建 Agent
-curl -X POST http://localhost:8080/api/v1/agents -H "Content-Type: application/json" -d "{\"name\":\"demo\",\"systemPrompt\":\"你是助手，可调用计算器。\",\"model\":\"deepseek-chat\",\"toolIds\":[1,2]}"
+curl.exe -X POST http://localhost:8080/api/v1/agents `
+  -H "Content-Type: application/json" `
+  -d '{\"name\":\"demo\",\"systemPrompt\":\"你是助手，可调用计算器。\",\"model\":\"deepseek-chat\",\"toolIds\":[1,2]}'
 
-# 发布版本 1
-curl -X POST http://localhost:8080/api/v1/agents/1/publish -H "Content-Type: application/json" -d "{\"version\":1}"
+curl.exe -X POST http://localhost:8080/api/v1/agents/1/publish `
+  -H "Content-Type: application/json" `
+  -d '{\"version\":1}'
 ```
 
-浏览器打开 http://localhost:8080/debug.html，输入 Agent ID=1，发送「帮我算 (2+3)*4」。
+打开调试页，输入 Agent ID `1`，发送“帮我算 (2+3)*4”。
 
-## 环境变量（Go 引擎）
+## 本地验证
 
-| 变量 | 说明 | 默认 |
-|------|------|------|
-| `LLM_BASE_URL` | OpenAI 兼容 API 地址 | 空（Mock） |
-| `LLM_API_KEY` | API Key | 空（Mock） |
-| `LLM_MODEL` | 模型名 | deepseek-chat |
-| `GRPC_ADDR` | gRPC 监听 | :50051 |
-| `REDIS_ADDR` | Redis | localhost:6380 |
-| `POSTGRES_DSN` | PG 连接串 | localhost:5433 |
+```powershell
+make verify
+```
 
-## 当前进度
+也可以分别执行：
 
-- [x] 阶段1：proto + Docker Compose + 双端脚手架
-- [x] 阶段2：Go ReAct 循环 + 内置工具 + gRPC 流式
-- [x] 阶段3：Java CRUD/版本 + SSE 桥接 + 调试页
-- [x] 阶段4（部分）：etcd 工具注册 + HTTP 远程工具 API（审计落库待补）
-- [ ] 阶段5-9：MCP/RAG/多Agent/沙箱/OTel
+```powershell
+Set-Location agent-engine
+gofmt -l .
+go vet ./...
+go test ./...
 
-## 你需要手动完成的配置
+Set-Location ../agent-admin
+mvn --batch-mode --no-transfer-progress verify
 
-见项目根 `tips/` 目录及各代码文件中 `TODO(用户手动填写)` 注释。
+Set-Location ..
+docker compose -f deploy/docker-compose.yml config --quiet
+```
+
+GitHub Actions 会执行相同的 Go、Java 和 Compose 基线检查。
+
+## 开发路线
+
+实施计划归档在 [Aegis Agent Platform 实施计划](docs/plans/2026-07-15-agent-platform-bat-roadmap.md)。
+
+阶段顺序：
+
+1. 可信工程基线。
+2. 执行协议与持久化状态机。
+3. 跨实例恢复与流式续传。
+4. 工具可靠性与控制面一致性。
+5. 安全、过载保护与可观测性。
+6. MCP 接入。
+7. RAG 混合检索。
+8. Supervisor-Worker。
+9. 系统验证、部署与面试材料。
+
+每个阶段必须完成测试、验证报告、提交和计划进度更新后才能进入下一阶段。
+
+## 协作规范
+
+分支、提交和合并规范见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
+Commit 使用 Conventional Commits，类型使用英文，说明优先使用中文，例如：
+
+```text
+feat(runtime): 增加运行状态持久化
+fix(tool): 阻止非幂等工具自动重试
+```
+
+## 安全说明
+
+- 不得提交 `.env`、API Key、数据库生产密码或 MCP 凭证。
+- Compose 中的默认密码仅用于本机开发。
+- 远程 HTTP 工具和当前认证能力尚未达到生产安全标准。
+- 生产可靠性声明必须以压测、故障演练和可观测数据为依据。
