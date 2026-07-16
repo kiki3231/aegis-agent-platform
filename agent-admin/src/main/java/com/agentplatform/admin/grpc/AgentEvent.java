@@ -31,6 +31,8 @@ private static final long serialVersionUID = 0L;
     type_ = 0;
     data_ = "";
     agentName_ = "";
+    runId_ = "";
+    runStatus_ = 0;
   }
 
   public static final com.google.protobuf.Descriptors.Descriptor
@@ -393,6 +395,94 @@ private static final long serialVersionUID = 0L;
     }
   }
 
+  public static final int EVENT_SEQ_FIELD_NUMBER = 6;
+  private long eventSeq_ = 0L;
+  /**
+   * <pre>
+   * 同一 run 内单调递增的事件序号，从 1 开始；客户端按序号去重与续传
+   * </pre>
+   *
+   * <code>int64 event_seq = 6;</code>
+   * @return The eventSeq.
+   */
+  @java.lang.Override
+  public long getEventSeq() {
+    return eventSeq_;
+  }
+
+  public static final int RUN_ID_FIELD_NUMBER = 7;
+  @SuppressWarnings("serial")
+  private volatile java.lang.Object runId_ = "";
+  /**
+   * <pre>
+   * 所属 run；与 AgentRequest.run_id / request_id 关联
+   * </pre>
+   *
+   * <code>string run_id = 7;</code>
+   * @return The runId.
+   */
+  @java.lang.Override
+  public java.lang.String getRunId() {
+    java.lang.Object ref = runId_;
+    if (ref instanceof java.lang.String) {
+      return (java.lang.String) ref;
+    } else {
+      com.google.protobuf.ByteString bs = 
+          (com.google.protobuf.ByteString) ref;
+      java.lang.String s = bs.toStringUtf8();
+      runId_ = s;
+      return s;
+    }
+  }
+  /**
+   * <pre>
+   * 所属 run；与 AgentRequest.run_id / request_id 关联
+   * </pre>
+   *
+   * <code>string run_id = 7;</code>
+   * @return The bytes for runId.
+   */
+  @java.lang.Override
+  public com.google.protobuf.ByteString
+      getRunIdBytes() {
+    java.lang.Object ref = runId_;
+    if (ref instanceof java.lang.String) {
+      com.google.protobuf.ByteString b = 
+          com.google.protobuf.ByteString.copyFromUtf8(
+              (java.lang.String) ref);
+      runId_ = b;
+      return b;
+    } else {
+      return (com.google.protobuf.ByteString) ref;
+    }
+  }
+
+  public static final int RUN_STATUS_FIELD_NUMBER = 8;
+  private int runStatus_ = 0;
+  /**
+   * <pre>
+   * 可选：当前 run 状态快照（终态事件必填）
+   * </pre>
+   *
+   * <code>.agent.v1.RunStatus run_status = 8;</code>
+   * @return The enum numeric value on the wire for runStatus.
+   */
+  @java.lang.Override public int getRunStatusValue() {
+    return runStatus_;
+  }
+  /**
+   * <pre>
+   * 可选：当前 run 状态快照（终态事件必填）
+   * </pre>
+   *
+   * <code>.agent.v1.RunStatus run_status = 8;</code>
+   * @return The runStatus.
+   */
+  @java.lang.Override public com.agentplatform.admin.grpc.RunStatus getRunStatus() {
+    com.agentplatform.admin.grpc.RunStatus result = com.agentplatform.admin.grpc.RunStatus.forNumber(runStatus_);
+    return result == null ? com.agentplatform.admin.grpc.RunStatus.UNRECOGNIZED : result;
+  }
+
   private byte memoizedIsInitialized = -1;
   @java.lang.Override
   public final boolean isInitialized() {
@@ -422,6 +512,15 @@ private static final long serialVersionUID = 0L;
     if (!com.google.protobuf.GeneratedMessage.isStringEmpty(agentName_)) {
       com.google.protobuf.GeneratedMessage.writeString(output, 5, agentName_);
     }
+    if (eventSeq_ != 0L) {
+      output.writeInt64(6, eventSeq_);
+    }
+    if (!com.google.protobuf.GeneratedMessage.isStringEmpty(runId_)) {
+      com.google.protobuf.GeneratedMessage.writeString(output, 7, runId_);
+    }
+    if (runStatus_ != com.agentplatform.admin.grpc.RunStatus.RUN_STATUS_UNSPECIFIED.getNumber()) {
+      output.writeEnum(8, runStatus_);
+    }
     getUnknownFields().writeTo(output);
   }
 
@@ -448,6 +547,17 @@ private static final long serialVersionUID = 0L;
     if (!com.google.protobuf.GeneratedMessage.isStringEmpty(agentName_)) {
       size += com.google.protobuf.GeneratedMessage.computeStringSize(5, agentName_);
     }
+    if (eventSeq_ != 0L) {
+      size += com.google.protobuf.CodedOutputStream
+        .computeInt64Size(6, eventSeq_);
+    }
+    if (!com.google.protobuf.GeneratedMessage.isStringEmpty(runId_)) {
+      size += com.google.protobuf.GeneratedMessage.computeStringSize(7, runId_);
+    }
+    if (runStatus_ != com.agentplatform.admin.grpc.RunStatus.RUN_STATUS_UNSPECIFIED.getNumber()) {
+      size += com.google.protobuf.CodedOutputStream
+        .computeEnumSize(8, runStatus_);
+    }
     size += getUnknownFields().getSerializedSize();
     memoizedSize = size;
     return size;
@@ -472,6 +582,11 @@ private static final long serialVersionUID = 0L;
         != other.getTimestampMs()) return false;
     if (!getAgentName()
         .equals(other.getAgentName())) return false;
+    if (getEventSeq()
+        != other.getEventSeq()) return false;
+    if (!getRunId()
+        .equals(other.getRunId())) return false;
+    if (runStatus_ != other.runStatus_) return false;
     if (!getUnknownFields().equals(other.getUnknownFields())) return false;
     return true;
   }
@@ -494,6 +609,13 @@ private static final long serialVersionUID = 0L;
         getTimestampMs());
     hash = (37 * hash) + AGENT_NAME_FIELD_NUMBER;
     hash = (53 * hash) + getAgentName().hashCode();
+    hash = (37 * hash) + EVENT_SEQ_FIELD_NUMBER;
+    hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
+        getEventSeq());
+    hash = (37 * hash) + RUN_ID_FIELD_NUMBER;
+    hash = (53 * hash) + getRunId().hashCode();
+    hash = (37 * hash) + RUN_STATUS_FIELD_NUMBER;
+    hash = (53 * hash) + runStatus_;
     hash = (29 * hash) + getUnknownFields().hashCode();
     memoizedHashCode = hash;
     return hash;
@@ -630,6 +752,9 @@ private static final long serialVersionUID = 0L;
       data_ = "";
       timestampMs_ = 0L;
       agentName_ = "";
+      eventSeq_ = 0L;
+      runId_ = "";
+      runStatus_ = 0;
       return this;
     }
 
@@ -678,6 +803,15 @@ private static final long serialVersionUID = 0L;
       if (((from_bitField0_ & 0x00000010) != 0)) {
         result.agentName_ = agentName_;
       }
+      if (((from_bitField0_ & 0x00000020) != 0)) {
+        result.eventSeq_ = eventSeq_;
+      }
+      if (((from_bitField0_ & 0x00000040) != 0)) {
+        result.runId_ = runId_;
+      }
+      if (((from_bitField0_ & 0x00000080) != 0)) {
+        result.runStatus_ = runStatus_;
+      }
     }
 
     @java.lang.Override
@@ -712,6 +846,17 @@ private static final long serialVersionUID = 0L;
         agentName_ = other.agentName_;
         bitField0_ |= 0x00000010;
         onChanged();
+      }
+      if (other.getEventSeq() != 0L) {
+        setEventSeq(other.getEventSeq());
+      }
+      if (!other.getRunId().isEmpty()) {
+        runId_ = other.runId_;
+        bitField0_ |= 0x00000040;
+        onChanged();
+      }
+      if (other.runStatus_ != 0) {
+        setRunStatusValue(other.getRunStatusValue());
       }
       this.mergeUnknownFields(other.getUnknownFields());
       onChanged();
@@ -764,6 +909,21 @@ private static final long serialVersionUID = 0L;
               bitField0_ |= 0x00000010;
               break;
             } // case 42
+            case 48: {
+              eventSeq_ = input.readInt64();
+              bitField0_ |= 0x00000020;
+              break;
+            } // case 48
+            case 58: {
+              runId_ = input.readStringRequireUtf8();
+              bitField0_ |= 0x00000040;
+              break;
+            } // case 58
+            case 64: {
+              runStatus_ = input.readEnum();
+              bitField0_ |= 0x00000080;
+              break;
+            } // case 64
             default: {
               if (!super.parseUnknownField(input, extensionRegistry, tag)) {
                 done = true; // was an endgroup tag
@@ -1153,6 +1313,215 @@ private static final long serialVersionUID = 0L;
       checkByteStringIsUtf8(value);
       agentName_ = value;
       bitField0_ |= 0x00000010;
+      onChanged();
+      return this;
+    }
+
+    private long eventSeq_ ;
+    /**
+     * <pre>
+     * 同一 run 内单调递增的事件序号，从 1 开始；客户端按序号去重与续传
+     * </pre>
+     *
+     * <code>int64 event_seq = 6;</code>
+     * @return The eventSeq.
+     */
+    @java.lang.Override
+    public long getEventSeq() {
+      return eventSeq_;
+    }
+    /**
+     * <pre>
+     * 同一 run 内单调递增的事件序号，从 1 开始；客户端按序号去重与续传
+     * </pre>
+     *
+     * <code>int64 event_seq = 6;</code>
+     * @param value The eventSeq to set.
+     * @return This builder for chaining.
+     */
+    public Builder setEventSeq(long value) {
+
+      eventSeq_ = value;
+      bitField0_ |= 0x00000020;
+      onChanged();
+      return this;
+    }
+    /**
+     * <pre>
+     * 同一 run 内单调递增的事件序号，从 1 开始；客户端按序号去重与续传
+     * </pre>
+     *
+     * <code>int64 event_seq = 6;</code>
+     * @return This builder for chaining.
+     */
+    public Builder clearEventSeq() {
+      bitField0_ = (bitField0_ & ~0x00000020);
+      eventSeq_ = 0L;
+      onChanged();
+      return this;
+    }
+
+    private java.lang.Object runId_ = "";
+    /**
+     * <pre>
+     * 所属 run；与 AgentRequest.run_id / request_id 关联
+     * </pre>
+     *
+     * <code>string run_id = 7;</code>
+     * @return The runId.
+     */
+    public java.lang.String getRunId() {
+      java.lang.Object ref = runId_;
+      if (!(ref instanceof java.lang.String)) {
+        com.google.protobuf.ByteString bs =
+            (com.google.protobuf.ByteString) ref;
+        java.lang.String s = bs.toStringUtf8();
+        runId_ = s;
+        return s;
+      } else {
+        return (java.lang.String) ref;
+      }
+    }
+    /**
+     * <pre>
+     * 所属 run；与 AgentRequest.run_id / request_id 关联
+     * </pre>
+     *
+     * <code>string run_id = 7;</code>
+     * @return The bytes for runId.
+     */
+    public com.google.protobuf.ByteString
+        getRunIdBytes() {
+      java.lang.Object ref = runId_;
+      if (ref instanceof String) {
+        com.google.protobuf.ByteString b = 
+            com.google.protobuf.ByteString.copyFromUtf8(
+                (java.lang.String) ref);
+        runId_ = b;
+        return b;
+      } else {
+        return (com.google.protobuf.ByteString) ref;
+      }
+    }
+    /**
+     * <pre>
+     * 所属 run；与 AgentRequest.run_id / request_id 关联
+     * </pre>
+     *
+     * <code>string run_id = 7;</code>
+     * @param value The runId to set.
+     * @return This builder for chaining.
+     */
+    public Builder setRunId(
+        java.lang.String value) {
+      if (value == null) { throw new NullPointerException(); }
+      runId_ = value;
+      bitField0_ |= 0x00000040;
+      onChanged();
+      return this;
+    }
+    /**
+     * <pre>
+     * 所属 run；与 AgentRequest.run_id / request_id 关联
+     * </pre>
+     *
+     * <code>string run_id = 7;</code>
+     * @return This builder for chaining.
+     */
+    public Builder clearRunId() {
+      runId_ = getDefaultInstance().getRunId();
+      bitField0_ = (bitField0_ & ~0x00000040);
+      onChanged();
+      return this;
+    }
+    /**
+     * <pre>
+     * 所属 run；与 AgentRequest.run_id / request_id 关联
+     * </pre>
+     *
+     * <code>string run_id = 7;</code>
+     * @param value The bytes for runId to set.
+     * @return This builder for chaining.
+     */
+    public Builder setRunIdBytes(
+        com.google.protobuf.ByteString value) {
+      if (value == null) { throw new NullPointerException(); }
+      checkByteStringIsUtf8(value);
+      runId_ = value;
+      bitField0_ |= 0x00000040;
+      onChanged();
+      return this;
+    }
+
+    private int runStatus_ = 0;
+    /**
+     * <pre>
+     * 可选：当前 run 状态快照（终态事件必填）
+     * </pre>
+     *
+     * <code>.agent.v1.RunStatus run_status = 8;</code>
+     * @return The enum numeric value on the wire for runStatus.
+     */
+    @java.lang.Override public int getRunStatusValue() {
+      return runStatus_;
+    }
+    /**
+     * <pre>
+     * 可选：当前 run 状态快照（终态事件必填）
+     * </pre>
+     *
+     * <code>.agent.v1.RunStatus run_status = 8;</code>
+     * @param value The enum numeric value on the wire for runStatus to set.
+     * @return This builder for chaining.
+     */
+    public Builder setRunStatusValue(int value) {
+      runStatus_ = value;
+      bitField0_ |= 0x00000080;
+      onChanged();
+      return this;
+    }
+    /**
+     * <pre>
+     * 可选：当前 run 状态快照（终态事件必填）
+     * </pre>
+     *
+     * <code>.agent.v1.RunStatus run_status = 8;</code>
+     * @return The runStatus.
+     */
+    @java.lang.Override
+    public com.agentplatform.admin.grpc.RunStatus getRunStatus() {
+      com.agentplatform.admin.grpc.RunStatus result = com.agentplatform.admin.grpc.RunStatus.forNumber(runStatus_);
+      return result == null ? com.agentplatform.admin.grpc.RunStatus.UNRECOGNIZED : result;
+    }
+    /**
+     * <pre>
+     * 可选：当前 run 状态快照（终态事件必填）
+     * </pre>
+     *
+     * <code>.agent.v1.RunStatus run_status = 8;</code>
+     * @param value The runStatus to set.
+     * @return This builder for chaining.
+     */
+    public Builder setRunStatus(com.agentplatform.admin.grpc.RunStatus value) {
+      if (value == null) {
+        throw new NullPointerException();
+      }
+      bitField0_ |= 0x00000080;
+      runStatus_ = value.getNumber();
+      onChanged();
+      return this;
+    }
+    /**
+     * <pre>
+     * 可选：当前 run 状态快照（终态事件必填）
+     * </pre>
+     *
+     * <code>.agent.v1.RunStatus run_status = 8;</code>
+     * @return This builder for chaining.
+     */
+    public Builder clearRunStatus() {
+      bitField0_ = (bitField0_ & ~0x00000080);
+      runStatus_ = 0;
       onChanged();
       return this;
     }

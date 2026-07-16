@@ -3,6 +3,7 @@ module github.com/agent-platform/agent-engine
 go 1.25.0
 
 require (
+	github.com/google/uuid v1.6.0
 	github.com/prometheus/client_golang v1.23.2
 	github.com/redis/go-redis/v9 v9.21.0
 	go.etcd.io/etcd/client/v3 v3.5.17

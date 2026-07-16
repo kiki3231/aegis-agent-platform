@@ -28,6 +28,24 @@ message AgentRequest {
   AgentDefinition definition = 5; // admin 从 DB 加载后随请求下发，引擎无需回查
   repeated HistoryMessage history = 6; // 历史消息（admin 落库后回放给引擎）
   string trace_id = 7;            // 关联 EvalOps 链路
+  // 客户端幂等键：相同 request_id 只创建一个 run（at-least-once 去重）
+  string request_id = 8;
+  // 引擎分配或客户端续传时携带的运行 ID；首次请求可为空，由引擎回填到事件
+  string run_id = 9;
+  // SSE/流式续传：只返回 event_seq > resume_from_seq 的事件；0 表示从头开始
+  int64 resume_from_seq = 10;
+}
+
+// Agent 运行状态机。转换规则见引擎 runstatus 包测试。
+enum RunStatus {
+  RUN_STATUS_UNSPECIFIED = 0;
+  PENDING = 1;
+  RUNNING = 2;
+  WAITING_CONFIRM = 3;
+  SUCCEEDED = 4;
+  FAILED = 5;
+  CANCELLED = 6;
+  RECOVERING = 7;
 }
 
 // Agent 版本化定义（对应 agent_versions 表）
@@ -74,6 +92,12 @@ message AgentEvent {
   int64 timestamp_ms = 4;
   // supervisor 模式下标识事件来源（空 = supervisor 本体，否则为 worker 名称）
   string agent_name = 5;
+  // 同一 run 内单调递增的事件序号，从 1 开始；客户端按序号去重与续传
+  int64 event_seq = 6;
+  // 所属 run；与 AgentRequest.run_id / request_id 关联
+  string run_id = 7;
+  // 可选：当前 run 状态快照（终态事件必填）
+  RunStatus run_status = 8;
 
   enum EventType {
     EVENT_TYPE_UNSPECIFIED = 0;

@@ -157,4 +157,54 @@ public interface AgentRequestOrBuilder extends
    */
   com.google.protobuf.ByteString
       getTraceIdBytes();
+
+  /**
+   * <pre>
+   * 客户端幂等键：相同 request_id 只创建一个 run（at-least-once 去重）
+   * </pre>
+   *
+   * <code>string request_id = 8;</code>
+   * @return The requestId.
+   */
+  java.lang.String getRequestId();
+  /**
+   * <pre>
+   * 客户端幂等键：相同 request_id 只创建一个 run（at-least-once 去重）
+   * </pre>
+   *
+   * <code>string request_id = 8;</code>
+   * @return The bytes for requestId.
+   */
+  com.google.protobuf.ByteString
+      getRequestIdBytes();
+
+  /**
+   * <pre>
+   * 引擎分配或客户端续传时携带的运行 ID；首次请求可为空，由引擎回填到事件
+   * </pre>
+   *
+   * <code>string run_id = 9;</code>
+   * @return The runId.
+   */
+  java.lang.String getRunId();
+  /**
+   * <pre>
+   * 引擎分配或客户端续传时携带的运行 ID；首次请求可为空，由引擎回填到事件
+   * </pre>
+   *
+   * <code>string run_id = 9;</code>
+   * @return The bytes for runId.
+   */
+  com.google.protobuf.ByteString
+      getRunIdBytes();
+
+  /**
+   * <pre>
+   * SSE/流式续传：只返回 event_seq &gt; resume_from_seq 的事件；0 表示从头开始
+   * </pre>
+   *
+   * <code>int64 resume_from_seq = 10;</code>
+   * @return The resumeFromSeq.
+   */
+  long getResumeFromSeq();
 }

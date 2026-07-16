@@ -91,4 +91,53 @@ public interface AgentEventOrBuilder extends
    */
   com.google.protobuf.ByteString
       getAgentNameBytes();
+
+  /**
+   * <pre>
+   * 同一 run 内单调递增的事件序号，从 1 开始；客户端按序号去重与续传
+   * </pre>
+   *
+   * <code>int64 event_seq = 6;</code>
+   * @return The eventSeq.
+   */
+  long getEventSeq();
+
+  /**
+   * <pre>
+   * 所属 run；与 AgentRequest.run_id / request_id 关联
+   * </pre>
+   *
+   * <code>string run_id = 7;</code>
+   * @return The runId.
+   */
+  java.lang.String getRunId();
+  /**
+   * <pre>
+   * 所属 run；与 AgentRequest.run_id / request_id 关联
+   * </pre>
+   *
+   * <code>string run_id = 7;</code>
+   * @return The bytes for runId.
+   */
+  com.google.protobuf.ByteString
+      getRunIdBytes();
+
+  /**
+   * <pre>
+   * 可选：当前 run 状态快照（终态事件必填）
+   * </pre>
+   *
+   * <code>.agent.v1.RunStatus run_status = 8;</code>
+   * @return The enum numeric value on the wire for runStatus.
+   */
+  int getRunStatusValue();
+  /**
+   * <pre>
+   * 可选：当前 run 状态快照（终态事件必填）
+   * </pre>
+   *
+   * <code>.agent.v1.RunStatus run_status = 8;</code>
+   * @return The runStatus.
+   */
+  com.agentplatform.admin.grpc.RunStatus getRunStatus();
 }

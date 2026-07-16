@@ -12,12 +12,12 @@
 
 ## 执行检查点
 
-- 当前阶段：阶段 1——执行协议与持久化状态机（待开始）
-- 当前状态：阶段 0 已完成，等待人工审查后进入阶段 1
-- 已完成阶段：阶段 0——可信工程基线
-- 已完成任务：私有仓库、原始基线提交、隔离阶段分支、CI、版本约束、开发规范、README、Go/Java/Compose 配置验证、Docker Compose 真实启动与依赖健康检查通过
-- 下一步：审查通过后开始阶段 1——在 proto 增加 request_id/run_id/event_seq，落地 agent_runs 等持久化状态机表
-- 最后更新：2026-07-16
+- 当前阶段：阶段 1——执行协议与持久化状态机
+- 当前状态：进行中（批次 1：协议字段与 RunStatus 已完成，等待审查）
+- 已完成阶段：阶段 0——可信工程基线（已 squash 合并至 main，PR #1）
+- 阶段 1 已完成任务：AgentRequest.request_id/run_id/resume_from_seq；AgentEvent.event_seq/run_id/run_status；RunStatus 枚举与转换测试；Go/Java 代码生成与桥接透传
+- 下一步：审查通过后继续阶段 1 批次 2——落地 agent_runs/run_events 等表与 request_id 幂等建 run
+- 最后更新：2026-07-17
 
 ## 事实基线
 

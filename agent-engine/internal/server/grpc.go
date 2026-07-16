@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/agent-platform/agent-engine/api/agentpb"
 	agentrt "github.com/agent-platform/agent-engine/internal/agent"
 	"github.com/agent-platform/agent-engine/internal/llm"
 	"github.com/agent-platform/agent-engine/internal/planner"
+	"github.com/google/uuid"
 )
 
 // EngineServer 实现 agentpb.AgentEngineServer
@@ -28,7 +30,19 @@ func NewEngineServer(runner *agentrt.Runner, sessions *agentrt.SessionManager, h
 // Chat 对话入口：跑 ReAct 循环，事件流式返回。
 func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngine_ChatServer) error {
 	sessionID := req.GetSessionId()
-	slog.Info("chat_start", "session", sessionID, "agent", req.GetAgentId())
+	runID := req.GetRunId()
+	if runID == "" {
+		runID = uuid.NewString()
+	}
+	requestID := req.GetRequestId()
+	resumeFrom := req.GetResumeFromSeq()
+	slog.Info("chat_start",
+		"session", sessionID,
+		"agent", req.GetAgentId(),
+		"request_id", requestID,
+		"run_id", runID,
+		"resume_from_seq", resumeFrom,
+	)
 
 	// 会话级取消（CancelSession 触发）
 	ctx, done := s.sessions.Track(stream.Context(), sessionID)
@@ -36,16 +50,31 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 
 	def := convertDefinition(req.GetDefinition())
 	if def == nil {
-		return s.sendError(stream, sessionID, "INTERNAL", "缺少 Agent 定义")
+		return s.sendError(stream, sessionID, runID, 0, "INTERNAL", "缺少 Agent 定义")
 	}
 	history := convertHistory(req.GetHistory())
+
+	var seq atomic.Int64
 
 	// emitter：引擎内部事件 -> gRPC 流。stream.Send 非并发安全，串行化经由 channel。
 	events := make(chan planner.Event, 64)
 	sendDone := make(chan error, 1)
 	go func() {
 		for e := range events {
-			if err := stream.Send(toProtoEvent(e)); err != nil {
+			n := seq.Add(1)
+			if !shouldEmitSeq(n, resumeFrom) {
+				continue // 续传：跳过已确认序号（完整重放在阶段 2 从持久化事件读取）
+			}
+			status := agentpb.RunStatus_RUNNING
+			switch e.Type {
+			case planner.EventDone:
+				status = agentpb.RunStatus_SUCCEEDED
+			case planner.EventError:
+				status = agentpb.RunStatus_FAILED
+			case planner.EventConfirmRequest:
+				status = agentpb.RunStatus_WAITING_CONFIRM
+			}
+			if err := stream.Send(toProtoEvent(e, runID, n, status)); err != nil {
 				sendDone <- err
 				return
 			}
@@ -87,7 +116,7 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 	if err := <-sendDone; err != nil {
 		return err
 	}
-	slog.Info("chat_end", "session", sessionID, "err", runErr)
+	slog.Info("chat_end", "session", sessionID, "run_id", runID, "request_id", requestID, "err", runErr)
 	return nil
 }
 
@@ -107,13 +136,16 @@ func (s *EngineServer) ConfirmToolCall(_ context.Context, c *agentpb.ToolConfirm
 	return &agentpb.Empty{}, nil
 }
 
-func (s *EngineServer) sendError(stream agentpb.AgentEngine_ChatServer, sessionID, code, msg string) error {
+func (s *EngineServer) sendError(stream agentpb.AgentEngine_ChatServer, sessionID, runID string, seq int64, code, msg string) error {
 	payload, _ := json.Marshal(map[string]string{"code": code, "message": msg})
 	return stream.Send(&agentpb.AgentEvent{
 		SessionId:   sessionID,
 		Type:        agentpb.AgentEvent_ERROR,
 		Data:        string(payload),
 		TimestampMs: time.Now().UnixMilli(),
+		EventSeq:    seq,
+		RunId:       runID,
+		RunStatus:   agentpb.RunStatus_FAILED,
 	})
 }
 
@@ -155,7 +187,7 @@ func convertHistory(hs []*agentpb.HistoryMessage) []llm.Message {
 	return out
 }
 
-func toProtoEvent(e planner.Event) *agentpb.AgentEvent {
+func toProtoEvent(e planner.Event, runID string, seq int64, status agentpb.RunStatus) *agentpb.AgentEvent {
 	var t agentpb.AgentEvent_EventType
 	switch e.Type {
 	case planner.EventThought:
@@ -179,5 +211,8 @@ func toProtoEvent(e planner.Event) *agentpb.AgentEvent {
 		Data:        string(e.Data),
 		TimestampMs: e.TimestampMs,
 		AgentName:   e.AgentName,
+		EventSeq:    seq,
+		RunId:       runID,
+		RunStatus:   status,
 	}
 }
