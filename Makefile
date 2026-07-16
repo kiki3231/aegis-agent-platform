@@ -23,3 +23,17 @@ up:
 .PHONY: down
 down:
 	docker compose -f deploy/docker-compose.yml down
+
+.PHONY: test test-go test-java verify
+test: test-go test-java
+
+test-go:
+	cd agent-engine && go test ./...
+
+test-java:
+	cd agent-admin && mvn --batch-mode --no-transfer-progress test
+
+verify:
+	cd agent-engine && gofmt -l . && go vet ./... && go test ./...
+	cd agent-admin && mvn --batch-mode --no-transfer-progress verify
+	docker compose -f deploy/docker-compose.yml config --quiet

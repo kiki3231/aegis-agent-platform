@@ -2,10 +2,9 @@ spring:
   application:
     name: agent-admin
   datasource:
-    # TODO(用户手动填写): 若 Docker 未启动，先手动建库并执行 data/init.sql
-    url: jdbc:postgresql://localhost:5433/agent_platform
-    username: agent
-    password: agent123
+    url: ${DB_URL:jdbc:postgresql://localhost:5433/agent_platform}
+    username: ${POSTGRES_USER:agent}
+    password: ${POSTGRES_PASSWORD:agent123}
   jpa:
     hibernate:
       ddl-auto: validate
@@ -15,9 +14,8 @@ spring:
         dialect: org.hibernate.dialect.PostgreSQLDialect
   data:
     redis:
-      # Redis 不可用时 Chat 仍可工作（跳过分布式锁，见 tips/redis-fallback.md）
-      host: localhost
-      port: 6380
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6380}
 
 server:
   port: 8080
@@ -33,9 +31,8 @@ management:
 
 agent:
   engine:
-    # Go 调度引擎 gRPC 地址
-    grpc-target: localhost:50051
+    grpc-target: ${AGENT_ENGINE_GRPC_TARGET:localhost:50051}
   etcd:
-    endpoints: http://localhost:2379
+    endpoints: ${ETCD_ENDPOINTS:http://localhost:2379}
   chat:
-    session-lock-ttl-seconds: 120
+    session-lock-ttl-seconds: ${SESSION_LOCK_TTL_SECONDS:120}

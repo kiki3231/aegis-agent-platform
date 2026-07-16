@@ -36,12 +36,12 @@ func NewOpenAIClient(baseURL, apiKey string) Client {
 }
 
 type chatCompletionRequest struct {
-	Model       string          `json:"model"`
-	Messages    []Message       `json:"messages"`
-	Tools       []ToolSchema    `json:"tools,omitempty"`
-	Temperature float64         `json:"temperature"`
-	Stream      bool            `json:"stream"`
-	StreamOpts  *streamOptions  `json:"stream_options,omitempty"`
+	Model       string         `json:"model"`
+	Messages    []Message      `json:"messages"`
+	Tools       []ToolSchema   `json:"tools,omitempty"`
+	Temperature float64        `json:"temperature"`
+	Stream      bool           `json:"stream"`
+	StreamOpts  *streamOptions `json:"stream_options,omitempty"`
 }
 
 type streamOptions struct {

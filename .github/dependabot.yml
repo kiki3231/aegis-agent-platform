@@ -1,0 +1,25 @@
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /agent-engine
+    schedule:
+      interval: monthly
+    labels:
+      - dependencies
+      - go
+
+  - package-ecosystem: maven
+    directory: /agent-admin
+    schedule:
+      interval: monthly
+    labels:
+      - dependencies
+      - java
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    labels:
+      - dependencies
+      - ci
