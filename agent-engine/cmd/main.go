@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"google.golang.org/grpc"
@@ -17,6 +18,7 @@ import (
 	"github.com/agent-platform/agent-engine/internal/config"
 	"github.com/agent-platform/agent-engine/internal/llm"
 	"github.com/agent-platform/agent-engine/internal/planner"
+	"github.com/agent-platform/agent-engine/internal/runstore"
 	"github.com/agent-platform/agent-engine/internal/server"
 	"github.com/agent-platform/agent-engine/internal/store"
 	"github.com/agent-platform/agent-engine/internal/tool"
@@ -76,6 +78,20 @@ func main() {
 		slog.Warn("etcd_watcher_skip", "err", err)
 	}
 
+	// ---- 运行持久化：PostgreSQL 优先，失败降级内存（单测与本地无库场景）----
+	var runs runstore.Store = runstore.NewMemoryStore()
+	if cfg.PostgresDSN != "" {
+		pgCtx, pgCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if pg, err := runstore.NewPostgresStore(pgCtx, cfg.PostgresDSN); err == nil {
+			runs = pg
+			slog.Info("run_store", "mode", "postgres")
+			defer pg.Close()
+		} else {
+			slog.Warn("run_store", "mode", "memory", "postgres_err", err)
+		}
+		pgCancel()
+	}
+
 	// ---- 核心组件装配 ----
 	executor := tool.NewExecutor(tool.LogAuditor{}, cfg.ToolTimeout)
 	ctxMgr := planner.NewContextManager(cfg.ContextBudget, cfg.TokenBudgetRate, resultStore)
@@ -101,7 +117,7 @@ func main() {
 		os.Exit(1)
 	}
 	grpcServer := grpc.NewServer()
-	agentpb.RegisterAgentEngineServer(grpcServer, server.NewEngineServer(runner, sessions, confirmHub))
+	agentpb.RegisterAgentEngineServer(grpcServer, server.NewEngineServer(runner, sessions, confirmHub, runs))
 
 	go func() {
 		sig := make(chan os.Signal, 1)

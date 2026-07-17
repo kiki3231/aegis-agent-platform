@@ -53,6 +53,10 @@ public class AgentVersionEntity {
     @Column(nullable = false, length = 16)
     private String status = "draft";
 
+    /** 发布时冻结的定义内容 SHA-256 十六进制指纹；draft 可为空 */
+    @Column(name = "definition_hash", nullable = false, length = 64)
+    private String definitionHash = "";
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt = Instant.now();
 
@@ -82,6 +86,8 @@ public class AgentVersionEntity {
     public void setMaxIterations(Integer maxIterations) { this.maxIterations = maxIterations; }
     public String getStatus() { return status; }
     public void setStatus(String status) { this.status = status; }
+    public String getDefinitionHash() { return definitionHash; }
+    public void setDefinitionHash(String definitionHash) { this.definitionHash = definitionHash; }
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }
 }

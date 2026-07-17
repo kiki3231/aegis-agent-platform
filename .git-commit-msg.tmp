@@ -1,0 +1,4 @@
+feat(runtime): 落地 run 持久化与 request_id 幂等建 run
+
+新增 agent_runs/run_events 等表与 PG/内存 RunStore；Chat 按 request_id
+幂等创建 run 并追加事件。Agent 发布时写入 definition_hash。

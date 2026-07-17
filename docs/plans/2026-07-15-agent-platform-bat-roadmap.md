@@ -13,10 +13,10 @@
 ## 执行检查点
 
 - 当前阶段：阶段 1——执行协议与持久化状态机
-- 当前状态：进行中（批次 1：协议字段与 RunStatus 已完成，等待审查）
+- 当前状态：进行中（批次 2：持久化表与 request_id 幂等建 run 已完成，等待审查）
 - 已完成阶段：阶段 0——可信工程基线（已 squash 合并至 main，PR #1）
-- 阶段 1 已完成任务：AgentRequest.request_id/run_id/resume_from_seq；AgentEvent.event_seq/run_id/run_status；RunStatus 枚举与转换测试；Go/Java 代码生成与桥接透传
-- 下一步：审查通过后继续阶段 1 批次 2——落地 agent_runs/run_events 等表与 request_id 幂等建 run
+- 阶段 1 已完成任务：协议字段；RunStatus；agent_runs/run_events/run_checkpoints/tool_invocations/outbox_events；CreateOrGet 幂等；事件追加；发布 definition_hash
+- 下一步：审查通过后继续阶段 1 批次 3——将 ReAct 循环重构为显式状态机（保留循环检测/压缩/取消）
 - 最后更新：2026-07-17
 
 ## 事实基线
