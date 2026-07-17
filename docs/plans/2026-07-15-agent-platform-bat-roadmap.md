@@ -12,12 +12,13 @@
 
 ## 执行检查点
 
-- 当前阶段：阶段 1——执行协议与持久化状态机
-- 当前状态：进行中（批次 2：持久化表与 request_id 幂等建 run 已完成，等待审查）
-- 已完成阶段：阶段 0——可信工程基线（已 squash 合并至 main，PR #1）
-- 阶段 1 已完成任务：协议字段；RunStatus；agent_runs/run_events/run_checkpoints/tool_invocations/outbox_events；CreateOrGet 幂等；事件追加；发布 definition_hash
-- 下一步：审查通过后继续阶段 1 批次 3——将 ReAct 循环重构为显式状态机（保留循环检测/压缩/取消）
-- 最后更新：2026-07-17
+- 当前阶段：阶段 2——跨实例恢复与流式续传（待开始）
+- 当前状态：阶段 1 已收尾沉淀，等待进入阶段 2
+- 已完成阶段：阶段 0（PR #1）；阶段 1——执行协议与持久化状态机（PR #10）
+- 阶段 1 交付：协议字段；RunStatus；run 持久化表；request_id 幂等建 run；事件追加；发布 definition_hash；见 `docs/reports/stage-1-baseline.md`
+- 阶段 1 延期项：ReAct 显式状态机重构 → 并入阶段 2（与 checkpoint/恢复对齐）
+- 下一步：从最新 `main` 创建 `feat/stage-2-ha-recovery`，实现 Redis owner lease、安全检查点与 SSE Last-Event-ID 续传
+- 最后更新：2026-07-18
 
 ## 事实基线
 
