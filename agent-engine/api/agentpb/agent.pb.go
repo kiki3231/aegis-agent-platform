@@ -21,6 +21,71 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// Agent 运行状态机。转换规则见引擎 runstatus 包测试。
+type RunStatus int32
+
+const (
+	RunStatus_RUN_STATUS_UNSPECIFIED RunStatus = 0
+	RunStatus_PENDING                RunStatus = 1
+	RunStatus_RUNNING                RunStatus = 2
+	RunStatus_WAITING_CONFIRM        RunStatus = 3
+	RunStatus_SUCCEEDED              RunStatus = 4
+	RunStatus_FAILED                 RunStatus = 5
+	RunStatus_CANCELLED              RunStatus = 6
+	RunStatus_RECOVERING             RunStatus = 7
+)
+
+// Enum value maps for RunStatus.
+var (
+	RunStatus_name = map[int32]string{
+		0: "RUN_STATUS_UNSPECIFIED",
+		1: "PENDING",
+		2: "RUNNING",
+		3: "WAITING_CONFIRM",
+		4: "SUCCEEDED",
+		5: "FAILED",
+		6: "CANCELLED",
+		7: "RECOVERING",
+	}
+	RunStatus_value = map[string]int32{
+		"RUN_STATUS_UNSPECIFIED": 0,
+		"PENDING":                1,
+		"RUNNING":                2,
+		"WAITING_CONFIRM":        3,
+		"SUCCEEDED":              4,
+		"FAILED":                 5,
+		"CANCELLED":              6,
+		"RECOVERING":             7,
+	}
+)
+
+func (x RunStatus) Enum() *RunStatus {
+	p := new(RunStatus)
+	*p = x
+	return p
+}
+
+func (x RunStatus) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (RunStatus) Descriptor() protoreflect.EnumDescriptor {
+	return file_agent_proto_enumTypes[0].Descriptor()
+}
+
+func (RunStatus) Type() protoreflect.EnumType {
+	return &file_agent_proto_enumTypes[0]
+}
+
+func (x RunStatus) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use RunStatus.Descriptor instead.
+func (RunStatus) EnumDescriptor() ([]byte, []int) {
+	return file_agent_proto_rawDescGZIP(), []int{0}
+}
+
 type AgentEvent_EventType int32
 
 const (
@@ -69,11 +134,11 @@ func (x AgentEvent_EventType) String() string {
 }
 
 func (AgentEvent_EventType) Descriptor() protoreflect.EnumDescriptor {
-	return file_agent_proto_enumTypes[0].Descriptor()
+	return file_agent_proto_enumTypes[1].Descriptor()
 }
 
 func (AgentEvent_EventType) Type() protoreflect.EnumType {
-	return &file_agent_proto_enumTypes[0]
+	return &file_agent_proto_enumTypes[1]
 }
 
 func (x AgentEvent_EventType) Number() protoreflect.EnumNumber {
@@ -86,14 +151,20 @@ func (AgentEvent_EventType) EnumDescriptor() ([]byte, []int) {
 }
 
 type AgentRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	SessionId     string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"` // admin 侧创建的会话 ID
-	AgentId       string                 `protobuf:"bytes,2,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
-	AgentVersion  int32                  `protobuf:"varint,3,opt,name=agent_version,json=agentVersion,proto3" json:"agent_version,omitempty"`
-	UserMessage   string                 `protobuf:"bytes,4,opt,name=user_message,json=userMessage,proto3" json:"user_message,omitempty"` // 本轮用户输入
-	Definition    *AgentDefinition       `protobuf:"bytes,5,opt,name=definition,proto3" json:"definition,omitempty"`                      // admin 从 DB 加载后随请求下发，引擎无需回查
-	History       []*HistoryMessage      `protobuf:"bytes,6,rep,name=history,proto3" json:"history,omitempty"`                            // 历史消息（admin 落库后回放给引擎）
-	TraceId       string                 `protobuf:"bytes,7,opt,name=trace_id,json=traceId,proto3" json:"trace_id,omitempty"`             // 关联 EvalOps 链路
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	SessionId    string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"` // admin 侧创建的会话 ID
+	AgentId      string                 `protobuf:"bytes,2,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
+	AgentVersion int32                  `protobuf:"varint,3,opt,name=agent_version,json=agentVersion,proto3" json:"agent_version,omitempty"`
+	UserMessage  string                 `protobuf:"bytes,4,opt,name=user_message,json=userMessage,proto3" json:"user_message,omitempty"` // 本轮用户输入
+	Definition   *AgentDefinition       `protobuf:"bytes,5,opt,name=definition,proto3" json:"definition,omitempty"`                      // admin 从 DB 加载后随请求下发，引擎无需回查
+	History      []*HistoryMessage      `protobuf:"bytes,6,rep,name=history,proto3" json:"history,omitempty"`                            // 历史消息（admin 落库后回放给引擎）
+	TraceId      string                 `protobuf:"bytes,7,opt,name=trace_id,json=traceId,proto3" json:"trace_id,omitempty"`             // 关联 EvalOps 链路
+	// 客户端幂等键：相同 request_id 只创建一个 run（at-least-once 去重）
+	RequestId string `protobuf:"bytes,8,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	// 引擎分配或客户端续传时携带的运行 ID；首次请求可为空，由引擎回填到事件
+	RunId string `protobuf:"bytes,9,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
+	// SSE/流式续传：只返回 event_seq > resume_from_seq 的事件；0 表示从头开始
+	ResumeFromSeq int64 `protobuf:"varint,10,opt,name=resume_from_seq,json=resumeFromSeq,proto3" json:"resume_from_seq,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -175,6 +246,27 @@ func (x *AgentRequest) GetTraceId() string {
 		return x.TraceId
 	}
 	return ""
+}
+
+func (x *AgentRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *AgentRequest) GetRunId() string {
+	if x != nil {
+		return x.RunId
+	}
+	return ""
+}
+
+func (x *AgentRequest) GetResumeFromSeq() int64 {
+	if x != nil {
+		return x.ResumeFromSeq
+	}
+	return 0
 }
 
 // Agent 版本化定义（对应 agent_versions 表）
@@ -447,7 +539,13 @@ type AgentEvent struct {
 	Data        string `protobuf:"bytes,3,opt,name=data,proto3" json:"data,omitempty"`
 	TimestampMs int64  `protobuf:"varint,4,opt,name=timestamp_ms,json=timestampMs,proto3" json:"timestamp_ms,omitempty"`
 	// supervisor 模式下标识事件来源（空 = supervisor 本体，否则为 worker 名称）
-	AgentName     string `protobuf:"bytes,5,opt,name=agent_name,json=agentName,proto3" json:"agent_name,omitempty"`
+	AgentName string `protobuf:"bytes,5,opt,name=agent_name,json=agentName,proto3" json:"agent_name,omitempty"`
+	// 同一 run 内单调递增的事件序号，从 1 开始；客户端按序号去重与续传
+	EventSeq int64 `protobuf:"varint,6,opt,name=event_seq,json=eventSeq,proto3" json:"event_seq,omitempty"`
+	// 所属 run；与 AgentRequest.run_id / request_id 关联
+	RunId string `protobuf:"bytes,7,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
+	// 可选：当前 run 状态快照（终态事件必填）
+	RunStatus     RunStatus `protobuf:"varint,8,opt,name=run_status,json=runStatus,proto3,enum=agent.v1.RunStatus" json:"run_status,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -515,6 +613,27 @@ func (x *AgentEvent) GetAgentName() string {
 		return x.AgentName
 	}
 	return ""
+}
+
+func (x *AgentEvent) GetEventSeq() int64 {
+	if x != nil {
+		return x.EventSeq
+	}
+	return 0
+}
+
+func (x *AgentEvent) GetRunId() string {
+	if x != nil {
+		return x.RunId
+	}
+	return ""
+}
+
+func (x *AgentEvent) GetRunStatus() RunStatus {
+	if x != nil {
+		return x.RunStatus
+	}
+	return RunStatus_RUN_STATUS_UNSPECIFIED
 }
 
 type SessionRef struct {
@@ -669,7 +788,7 @@ var File_agent_proto protoreflect.FileDescriptor
 
 const file_agent_proto_rawDesc = "" +
 	"\n" +
-	"\vagent.proto\x12\bagent.v1\"\x9a\x02\n" +
+	"\vagent.proto\x12\bagent.v1\"\xf8\x02\n" +
 	"\fAgentRequest\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x19\n" +
@@ -680,7 +799,12 @@ const file_agent_proto_rawDesc = "" +
 	"definition\x18\x05 \x01(\v2\x19.agent.v1.AgentDefinitionR\n" +
 	"definition\x122\n" +
 	"\ahistory\x18\x06 \x03(\v2\x18.agent.v1.HistoryMessageR\ahistory\x12\x19\n" +
-	"\btrace_id\x18\a \x01(\tR\atraceId\"\xab\x02\n" +
+	"\btrace_id\x18\a \x01(\tR\atraceId\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\b \x01(\tR\trequestId\x12\x15\n" +
+	"\x06run_id\x18\t \x01(\tR\x05runId\x12&\n" +
+	"\x0fresume_from_seq\x18\n" +
+	" \x01(\x03R\rresumeFromSeq\"\xab\x02\n" +
 	"\x0fAgentDefinition\x12#\n" +
 	"\rsystem_prompt\x18\x01 \x01(\tR\fsystemPrompt\x12\x14\n" +
 	"\x05model\x18\x02 \x01(\tR\x05model\x12 \n" +
@@ -705,7 +829,7 @@ const file_agent_proto_rawDesc = "" +
 	"\acontent\x18\x02 \x01(\tR\acontent\x12&\n" +
 	"\x0ftool_calls_json\x18\x03 \x01(\tR\rtoolCallsJson\x12 \n" +
 	"\ftool_call_id\x18\x04 \x01(\tR\n" +
-	"toolCallId\"\xc1\x02\n" +
+	"toolCallId\"\xa9\x03\n" +
 	"\n" +
 	"AgentEvent\x12\x1d\n" +
 	"\n" +
@@ -714,7 +838,11 @@ const file_agent_proto_rawDesc = "" +
 	"\x04data\x18\x03 \x01(\tR\x04data\x12!\n" +
 	"\ftimestamp_ms\x18\x04 \x01(\x03R\vtimestampMs\x12\x1d\n" +
 	"\n" +
-	"agent_name\x18\x05 \x01(\tR\tagentName\"\x89\x01\n" +
+	"agent_name\x18\x05 \x01(\tR\tagentName\x12\x1b\n" +
+	"\tevent_seq\x18\x06 \x01(\x03R\beventSeq\x12\x15\n" +
+	"\x06run_id\x18\a \x01(\tR\x05runId\x122\n" +
+	"\n" +
+	"run_status\x18\b \x01(\x0e2\x13.agent.v1.RunStatusR\trunStatus\"\x89\x01\n" +
 	"\tEventType\x12\x1a\n" +
 	"\x16EVENT_TYPE_UNSPECIFIED\x10\x00\x12\v\n" +
 	"\aTHOUGHT\x10\x01\x12\r\n" +
@@ -734,7 +862,18 @@ const file_agent_proto_rawDesc = "" +
 	"\acall_id\x18\x02 \x01(\tR\x06callId\x12\x1a\n" +
 	"\bapproved\x18\x03 \x01(\bR\bapproved\x12\x16\n" +
 	"\x06reason\x18\x04 \x01(\tR\x06reason\"\a\n" +
-	"\x05Empty2\xbd\x01\n" +
+	"\x05Empty*\x90\x01\n" +
+	"\tRunStatus\x12\x1a\n" +
+	"\x16RUN_STATUS_UNSPECIFIED\x10\x00\x12\v\n" +
+	"\aPENDING\x10\x01\x12\v\n" +
+	"\aRUNNING\x10\x02\x12\x13\n" +
+	"\x0fWAITING_CONFIRM\x10\x03\x12\r\n" +
+	"\tSUCCEEDED\x10\x04\x12\n" +
+	"\n" +
+	"\x06FAILED\x10\x05\x12\r\n" +
+	"\tCANCELLED\x10\x06\x12\x0e\n" +
+	"\n" +
+	"RECOVERING\x10\a2\xbd\x01\n" +
 	"\vAgentEngine\x126\n" +
 	"\x04Chat\x12\x16.agent.v1.AgentRequest\x1a\x14.agent.v1.AgentEvent0\x01\x126\n" +
 	"\rCancelSession\x12\x14.agent.v1.SessionRef\x1a\x0f.agent.v1.Empty\x12>\n" +
@@ -754,36 +893,38 @@ func file_agent_proto_rawDescGZIP() []byte {
 	return file_agent_proto_rawDescData
 }
 
-var file_agent_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_agent_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
 var file_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
 var file_agent_proto_goTypes = []any{
-	(AgentEvent_EventType)(0), // 0: agent.v1.AgentEvent.EventType
-	(*AgentRequest)(nil),      // 1: agent.v1.AgentRequest
-	(*AgentDefinition)(nil),   // 2: agent.v1.AgentDefinition
-	(*WorkerRef)(nil),         // 3: agent.v1.WorkerRef
-	(*HistoryMessage)(nil),    // 4: agent.v1.HistoryMessage
-	(*AgentEvent)(nil),        // 5: agent.v1.AgentEvent
-	(*SessionRef)(nil),        // 6: agent.v1.SessionRef
-	(*ToolConfirmation)(nil),  // 7: agent.v1.ToolConfirmation
-	(*Empty)(nil),             // 8: agent.v1.Empty
+	(RunStatus)(0),            // 0: agent.v1.RunStatus
+	(AgentEvent_EventType)(0), // 1: agent.v1.AgentEvent.EventType
+	(*AgentRequest)(nil),      // 2: agent.v1.AgentRequest
+	(*AgentDefinition)(nil),   // 3: agent.v1.AgentDefinition
+	(*WorkerRef)(nil),         // 4: agent.v1.WorkerRef
+	(*HistoryMessage)(nil),    // 5: agent.v1.HistoryMessage
+	(*AgentEvent)(nil),        // 6: agent.v1.AgentEvent
+	(*SessionRef)(nil),        // 7: agent.v1.SessionRef
+	(*ToolConfirmation)(nil),  // 8: agent.v1.ToolConfirmation
+	(*Empty)(nil),             // 9: agent.v1.Empty
 }
 var file_agent_proto_depIdxs = []int32{
-	2, // 0: agent.v1.AgentRequest.definition:type_name -> agent.v1.AgentDefinition
-	4, // 1: agent.v1.AgentRequest.history:type_name -> agent.v1.HistoryMessage
-	3, // 2: agent.v1.AgentDefinition.workers:type_name -> agent.v1.WorkerRef
-	2, // 3: agent.v1.WorkerRef.definition:type_name -> agent.v1.AgentDefinition
-	0, // 4: agent.v1.AgentEvent.type:type_name -> agent.v1.AgentEvent.EventType
-	1, // 5: agent.v1.AgentEngine.Chat:input_type -> agent.v1.AgentRequest
-	6, // 6: agent.v1.AgentEngine.CancelSession:input_type -> agent.v1.SessionRef
-	7, // 7: agent.v1.AgentEngine.ConfirmToolCall:input_type -> agent.v1.ToolConfirmation
-	5, // 8: agent.v1.AgentEngine.Chat:output_type -> agent.v1.AgentEvent
-	8, // 9: agent.v1.AgentEngine.CancelSession:output_type -> agent.v1.Empty
-	8, // 10: agent.v1.AgentEngine.ConfirmToolCall:output_type -> agent.v1.Empty
-	8, // [8:11] is the sub-list for method output_type
-	5, // [5:8] is the sub-list for method input_type
-	5, // [5:5] is the sub-list for extension type_name
-	5, // [5:5] is the sub-list for extension extendee
-	0, // [0:5] is the sub-list for field type_name
+	3, // 0: agent.v1.AgentRequest.definition:type_name -> agent.v1.AgentDefinition
+	5, // 1: agent.v1.AgentRequest.history:type_name -> agent.v1.HistoryMessage
+	4, // 2: agent.v1.AgentDefinition.workers:type_name -> agent.v1.WorkerRef
+	3, // 3: agent.v1.WorkerRef.definition:type_name -> agent.v1.AgentDefinition
+	1, // 4: agent.v1.AgentEvent.type:type_name -> agent.v1.AgentEvent.EventType
+	0, // 5: agent.v1.AgentEvent.run_status:type_name -> agent.v1.RunStatus
+	2, // 6: agent.v1.AgentEngine.Chat:input_type -> agent.v1.AgentRequest
+	7, // 7: agent.v1.AgentEngine.CancelSession:input_type -> agent.v1.SessionRef
+	8, // 8: agent.v1.AgentEngine.ConfirmToolCall:input_type -> agent.v1.ToolConfirmation
+	6, // 9: agent.v1.AgentEngine.Chat:output_type -> agent.v1.AgentEvent
+	9, // 10: agent.v1.AgentEngine.CancelSession:output_type -> agent.v1.Empty
+	9, // 11: agent.v1.AgentEngine.ConfirmToolCall:output_type -> agent.v1.Empty
+	9, // [9:12] is the sub-list for method output_type
+	6, // [6:9] is the sub-list for method input_type
+	6, // [6:6] is the sub-list for extension type_name
+	6, // [6:6] is the sub-list for extension extendee
+	0, // [0:6] is the sub-list for field type_name
 }
 
 func init() { file_agent_proto_init() }
@@ -796,7 +937,7 @@ func file_agent_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_agent_proto_rawDesc), len(file_agent_proto_rawDesc)),
-			NumEnums:      1,
+			NumEnums:      2,
 			NumMessages:   8,
 			NumExtensions: 0,
 			NumServices:   1,

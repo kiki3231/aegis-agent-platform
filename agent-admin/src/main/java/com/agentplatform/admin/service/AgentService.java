@@ -6,11 +6,15 @@ import com.agentplatform.admin.entity.AgentEntity;
 import com.agentplatform.admin.entity.AgentVersionEntity;
 import com.agentplatform.admin.repository.AgentRepository;
 import com.agentplatform.admin.repository.AgentVersionRepository;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.util.List;
 
 @Service
@@ -18,6 +22,7 @@ public class AgentService {
 
     private final AgentRepository agentRepo;
     private final AgentVersionRepository versionRepo;
+    private final ObjectMapper mapper = new ObjectMapper();
 
     public AgentService(AgentRepository agentRepo, AgentVersionRepository versionRepo) {
         this.agentRepo = agentRepo;
@@ -66,6 +71,7 @@ public class AgentService {
             p.setStatus("archived");
             versionRepo.save(p);
         });
+        target.setDefinitionHash(computeDefinitionHash(target));
         target.setStatus("published");
         return versionRepo.save(target);
     }
@@ -112,5 +118,26 @@ public class AgentService {
         v.setWorkers(latest.getWorkers());
         v.setStatus("draft");
         return v;
+    }
+
+    /** 发布时冻结定义快照哈希，字段顺序固定以保证可复现。 */
+    String computeDefinitionHash(AgentVersionEntity v) {
+        try {
+            ObjectNode n = mapper.createObjectNode();
+            n.put("system_prompt", v.getSystemPrompt() == null ? "" : v.getSystemPrompt());
+            n.put("model", v.getModel() == null ? "" : v.getModel());
+            n.put("temperature", v.getTemperature() == null ? 0.7 : v.getTemperature());
+            n.set("tool_ids", mapper.valueToTree(v.getToolIds() == null ? new Long[0] : v.getToolIds()));
+            n.set("kb_ids", mapper.valueToTree(v.getKbIds() == null ? new Long[0] : v.getKbIds()));
+            n.set("mcp_servers", mapper.valueToTree(v.getMcpServers() == null ? new String[0] : v.getMcpServers()));
+            n.put("workers", v.getWorkers() == null ? "[]" : v.getWorkers());
+            n.put("mode", v.getMode() == null ? "single" : v.getMode());
+            n.put("max_iterations", v.getMaxIterations() == null ? 10 : v.getMaxIterations());
+            byte[] raw = mapper.writeValueAsBytes(n);
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(md.digest(raw));
+        } catch (Exception e) {
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "计算 definition_hash 失败", e);
+        }
     }
 }

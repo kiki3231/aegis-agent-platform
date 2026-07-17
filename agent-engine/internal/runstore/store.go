@@ -1,0 +1,64 @@
+// Package runstore 持久化 Agent 运行与事件，支持 request_id 幂等建 run。
+package runstore
+
+import (
+	"context"
+	"time"
+
+	"github.com/agent-platform/agent-engine/internal/runstatus"
+)
+
+// Run 一次 Chat 执行的持久化记录。
+type Run struct {
+	ID                 string
+	RequestID          string
+	SessionID          string
+	AgentID            string
+	AgentVersion       int32
+	Status             runstatus.Status
+	DefinitionSnapshot []byte
+	DefinitionHash     string
+	UserMessage        string
+	TraceID            string
+	LastEventSeq       int64
+	ErrorCode          string
+	ErrorMessage       string
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+}
+
+// Event 持久化运行事件。
+type Event struct {
+	RunID     string
+	EventSeq  int64
+	EventType string
+	Data      []byte
+	AgentName string
+	RunStatus runstatus.Status
+	CreatedAt time.Time
+}
+
+// CreateParams 创建 run 的入参。
+type CreateParams struct {
+	ID                 string
+	RequestID          string
+	SessionID          string
+	AgentID            string
+	AgentVersion       int32
+	DefinitionSnapshot []byte
+	DefinitionHash     string
+	UserMessage        string
+	TraceID            string
+}
+
+// Store 运行持久化接口。
+type Store interface {
+	// CreateOrGet 按 request_id 幂等创建。created=true 表示新建。
+	// 相同 request_id 永远返回同一条 run，不会插入第二行。
+	CreateOrGet(ctx context.Context, p CreateParams) (run *Run, created bool, err error)
+	GetByRequestID(ctx context.Context, requestID string) (*Run, error)
+	GetByID(ctx context.Context, runID string) (*Run, error)
+	UpdateStatus(ctx context.Context, runID string, from, to runstatus.Status, errCode, errMsg string) error
+	AppendEvent(ctx context.Context, e Event) error
+	ListEventsAfter(ctx context.Context, runID string, afterSeq int64) ([]Event, error)
+}

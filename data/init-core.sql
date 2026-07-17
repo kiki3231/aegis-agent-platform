@@ -1,10 +1,8 @@
--- Agent 编排平台建表脚本（无需 pgvector，阶段 1-4 够用）
--- 适用：本机 pgAdmin / 标准 PostgreSQL，未安装 vector 扩展时
---
--- 若你已安装 pgvector，可直接用 data/init.sql（含向量检索）
--- 阶段 6 RAG 需要向量时，再执行 data/init-vector-addon.sql
+-- Agent 缂栨帓骞冲彴寤鸿〃鑴氭湰锛堟棤闇€ pgvector锛岄樁娈?1-4 澶熺敤锛?-- 閫傜敤锛氭湰鏈?pgAdmin / 鏍囧噯 PostgreSQL锛屾湭瀹夎 vector 鎵╁睍鏃?--
+-- 鑻ヤ綘宸插畨瑁?pgvector锛屽彲鐩存帴鐢?data/init.sql锛堝惈鍚戦噺妫€绱級
+-- 闃舵 6 RAG 闇€瑕佸悜閲忔椂锛屽啀鎵ц data/init-vector-addon.sql
 
--- ============ Agent 定义与版本 ============
+-- ============ Agent 瀹氫箟涓庣増鏈?============
 
 CREATE TABLE IF NOT EXISTS agents (
     id          BIGSERIAL PRIMARY KEY,
@@ -31,7 +29,7 @@ CREATE TABLE IF NOT EXISTS agent_versions (
 );
 CREATE INDEX IF NOT EXISTS idx_agent_versions_agent ON agent_versions(agent_id, status);
 
--- ============ 工具与 MCP ============
+-- ============ 宸ュ叿涓?MCP ============
 
 CREATE TABLE IF NOT EXISTS tools (
     id                     BIGSERIAL PRIMARY KEY,
@@ -57,7 +55,7 @@ CREATE TABLE IF NOT EXISTS mcp_servers (
     created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- ============ 会话与消息 ============
+-- ============ 浼氳瘽涓庢秷鎭?============
 
 CREATE TABLE IF NOT EXISTS sessions (
     id             VARCHAR(64) PRIMARY KEY,
@@ -82,7 +80,7 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, id);
 
--- ============ 知识库（无向量列，仅关键词检索占位） ============
+-- ============ 鐭ヨ瘑搴擄紙鏃犲悜閲忓垪锛屼粎鍏抽敭璇嶆绱㈠崰浣嶏級 ============
 
 CREATE TABLE IF NOT EXISTS knowledge_bases (
     id           BIGSERIAL PRIMARY KEY,
@@ -111,7 +109,7 @@ CREATE TABLE IF NOT EXISTS kb_chunks (
 CREATE INDEX IF NOT EXISTS idx_kb_chunks_tsv ON kb_chunks USING gin(tsv);
 CREATE INDEX IF NOT EXISTS idx_kb_chunks_doc ON kb_chunks(doc_id, chunk_index);
 
--- ============ 审计 ============
+-- ============ 瀹¤ ============
 
 CREATE TABLE IF NOT EXISTS audit_logs (
     id             BIGSERIAL PRIMARY KEY,
@@ -125,11 +123,102 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 );
 CREATE INDEX IF NOT EXISTS idx_audit_logs_session ON audit_logs(session_id, created_at);
 
--- ============ 内置工具种子数据 ============
+-- ============ 鍐呯疆宸ュ叿绉嶅瓙鏁版嵁 ============
 
 INSERT INTO tools (name, description, type, schema, timeout_ms, read_only) VALUES
-('calculator', '计算数学表达式，支持 + - * / % ^ 和括号。参数 expression 为表达式字符串。', 'builtin',
- '{"type":"object","properties":{"expression":{"type":"string","description":"数学表达式，如 (2+3)*4"}},"required":["expression"]}', 5000, TRUE),
-('http_request', '发起 HTTP 请求获取数据。仅允许 GET/HEAD，返回响应体文本（截断 8KB）。', 'builtin',
- '{"type":"object","properties":{"url":{"type":"string","description":"完整 URL"},"method":{"type":"string","enum":["GET","HEAD"],"default":"GET"},"headers":{"type":"object","description":"可选请求头"}},"required":["url"]}', 15000, TRUE)
+('calculator', '璁＄畻鏁板琛ㄨ揪寮忥紝鏀寔 + - * / % ^ 鍜屾嫭鍙枫€傚弬鏁?expression 涓鸿〃杈惧紡瀛楃涓层€?, 'builtin',
+ '{"type":"object","properties":{"expression":{"type":"string","description":"鏁板琛ㄨ揪寮忥紝濡?(2+3)*4"}},"required":["expression"]}', 5000, TRUE),
+('http_request', '鍙戣捣 HTTP 璇锋眰鑾峰彇鏁版嵁銆備粎鍏佽 GET/HEAD锛岃繑鍥炲搷搴斾綋鏂囨湰锛堟埅鏂?8KB锛夈€?, 'builtin',
+ '{"type":"object","properties":{"url":{"type":"string","description":"瀹屾暣 URL"},"method":{"type":"string","enum":["GET","HEAD"],"default":"GET"},"headers":{"type":"object","description":"鍙€夎姹傚ご"}},"required":["url"]}', 15000, TRUE)
 ON CONFLICT (name) DO NOTHING;
+
+-- ---- stage-1 run persistence (from migrations/001_run_persistence.sql) ----
+
+-- 阶段 1：执行协议持久化（可对已有库重复执行）
+-- 用法：psql "$POSTGRES_DSN" -f data/migrations/001_run_persistence.sql
+
+-- Agent 发布快照哈希（不可变版本内容指纹）
+ALTER TABLE agent_versions
+    ADD COLUMN IF NOT EXISTS definition_hash VARCHAR(64) NOT NULL DEFAULT '';
+
+-- ============ Agent 运行（幂等键 = request_id）============
+
+CREATE TABLE IF NOT EXISTS agent_runs (
+    id                   VARCHAR(64) PRIMARY KEY,
+    request_id           VARCHAR(128) NOT NULL,
+    session_id           VARCHAR(64) NOT NULL,
+    agent_id             VARCHAR(64) NOT NULL,
+    agent_version        INT NOT NULL DEFAULT 0,
+    status               VARCHAR(32) NOT NULL DEFAULT 'PENDING',
+    definition_snapshot  JSONB NOT NULL DEFAULT '{}',
+    definition_hash      VARCHAR(64) NOT NULL DEFAULT '',
+    user_message         TEXT NOT NULL DEFAULT '',
+    trace_id             VARCHAR(64) NOT NULL DEFAULT '',
+    last_event_seq       BIGINT NOT NULL DEFAULT 0,
+    error_code           VARCHAR(64) NOT NULL DEFAULT '',
+    error_message        TEXT NOT NULL DEFAULT '',
+    created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (request_id)
+);
+CREATE INDEX IF NOT EXISTS idx_agent_runs_session ON agent_runs(session_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_runs_status ON agent_runs(status, updated_at);
+
+-- ============ 运行事件（at-least-once，按 run_id + event_seq 去重）============
+
+CREATE TABLE IF NOT EXISTS run_events (
+    id           BIGSERIAL PRIMARY KEY,
+    run_id       VARCHAR(64) NOT NULL REFERENCES agent_runs(id) ON DELETE CASCADE,
+    event_seq    BIGINT NOT NULL,
+    event_type   VARCHAR(32) NOT NULL,
+    data         JSONB NOT NULL DEFAULT '{}',
+    agent_name   VARCHAR(128) NOT NULL DEFAULT '',
+    run_status   VARCHAR(32) NOT NULL DEFAULT '',
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (run_id, event_seq)
+);
+CREATE INDEX IF NOT EXISTS idx_run_events_run_seq ON run_events(run_id, event_seq);
+
+-- ============ 安全检查点（阶段 2 恢复使用；本阶段先建表）============
+
+CREATE TABLE IF NOT EXISTS run_checkpoints (
+    id              BIGSERIAL PRIMARY KEY,
+    run_id          VARCHAR(64) NOT NULL REFERENCES agent_runs(id) ON DELETE CASCADE,
+    checkpoint_seq  BIGINT NOT NULL,
+    kind            VARCHAR(32) NOT NULL,
+    payload         JSONB NOT NULL DEFAULT '{}',
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (run_id, checkpoint_seq)
+);
+
+-- ============ 工具调用（阶段 3 完善状态机；本阶段先建表）============
+
+CREATE TABLE IF NOT EXISTS tool_invocations (
+    id                VARCHAR(64) PRIMARY KEY,
+    run_id            VARCHAR(64) NOT NULL REFERENCES agent_runs(id) ON DELETE CASCADE,
+    tool_name         VARCHAR(128) NOT NULL,
+    status            VARCHAR(32) NOT NULL DEFAULT 'PREPARED',
+    idempotency_key   VARCHAR(256),
+    arguments         JSONB NOT NULL DEFAULT '{}',
+    result_digest     VARCHAR(256) NOT NULL DEFAULT '',
+    error_message     TEXT NOT NULL DEFAULT '',
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at        TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_tool_invocations_run ON tool_invocations(run_id, created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_tool_invocations_idem
+    ON tool_invocations(idempotency_key) WHERE idempotency_key IS NOT NULL AND idempotency_key <> '';
+
+-- ============ 事务 Outbox（阶段 3 同步 etcd；本阶段先建表）============
+
+CREATE TABLE IF NOT EXISTS outbox_events (
+    id              BIGSERIAL PRIMARY KEY,
+    aggregate_type  VARCHAR(64) NOT NULL,
+    aggregate_id    VARCHAR(64) NOT NULL,
+    event_type      VARCHAR(64) NOT NULL,
+    payload         JSONB NOT NULL DEFAULT '{}',
+    status          VARCHAR(16) NOT NULL DEFAULT 'PENDING',
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    published_at    TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_outbox_pending ON outbox_events(status, id) WHERE status = 'PENDING';

@@ -1,0 +1,199 @@
+package runstore
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/agent-platform/agent-engine/internal/runstatus"
+)
+
+// PostgresStore 基于 PostgreSQL 的运行持久化。
+type PostgresStore struct {
+	pool *pgxpool.Pool
+}
+
+func NewPostgresStore(ctx context.Context, dsn string) (*PostgresStore, error) {
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		return nil, err
+	}
+	pingCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if err := pool.Ping(pingCtx); err != nil {
+		pool.Close()
+		return nil, err
+	}
+	return &PostgresStore{pool: pool}, nil
+}
+
+func (s *PostgresStore) Close() { s.pool.Close() }
+
+func (s *PostgresStore) CreateOrGet(ctx context.Context, p CreateParams) (*Run, bool, error) {
+	if p.RequestID == "" {
+		return nil, false, fmt.Errorf("request_id is required")
+	}
+	if p.ID == "" {
+		return nil, false, fmt.Errorf("run id is required")
+	}
+	const insert = `
+INSERT INTO agent_runs (
+  id, request_id, session_id, agent_id, agent_version, status,
+  definition_snapshot, definition_hash, user_message, trace_id
+) VALUES ($1,$2,$3,$4,$5,'PENDING',$6::jsonb,$7,$8,$9)
+ON CONFLICT (request_id) DO NOTHING
+RETURNING id, request_id, session_id, agent_id, agent_version, status,
+  definition_snapshot, definition_hash, user_message, trace_id,
+  last_event_seq, error_code, error_message, created_at, updated_at`
+	row := s.pool.QueryRow(ctx, insert,
+		p.ID, p.RequestID, p.SessionID, p.AgentID, p.AgentVersion,
+		nullableJSON(p.DefinitionSnapshot), p.DefinitionHash, p.UserMessage, p.TraceID,
+	)
+	r, err := scanRun(row)
+	if err == nil {
+		return r, true, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, err
+	}
+	existing, err := s.GetByRequestID(ctx, p.RequestID)
+	if err != nil {
+		return nil, false, err
+	}
+	return existing, false, nil
+}
+
+func (s *PostgresStore) GetByRequestID(ctx context.Context, requestID string) (*Run, error) {
+	const q = `
+SELECT id, request_id, session_id, agent_id, agent_version, status,
+  definition_snapshot, definition_hash, user_message, trace_id,
+  last_event_seq, error_code, error_message, created_at, updated_at
+FROM agent_runs WHERE request_id=$1`
+	r, err := scanRun(s.pool.QueryRow(ctx, q, requestID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return r, err
+}
+
+func (s *PostgresStore) GetByID(ctx context.Context, runID string) (*Run, error) {
+	const q = `
+SELECT id, request_id, session_id, agent_id, agent_version, status,
+  definition_snapshot, definition_hash, user_message, trace_id,
+  last_event_seq, error_code, error_message, created_at, updated_at
+FROM agent_runs WHERE id=$1`
+	r, err := scanRun(s.pool.QueryRow(ctx, q, runID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return r, err
+}
+
+func (s *PostgresStore) UpdateStatus(ctx context.Context, runID string, from, to runstatus.Status, errCode, errMsg string) error {
+	if err := runstatus.Transition(from, to); err != nil {
+		return err
+	}
+	tag, err := s.pool.Exec(ctx, `
+UPDATE agent_runs
+SET status=$1, error_code=$2, error_message=$3, updated_at=now()
+WHERE id=$4 AND status=$5`, string(to), errCode, errMsg, runID, string(from))
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("status update affected 0 rows (run=%s from=%s)", runID, from)
+	}
+	return nil
+}
+
+func (s *PostgresStore) AppendEvent(ctx context.Context, e Event) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	_, err = tx.Exec(ctx, `
+INSERT INTO run_events (run_id, event_seq, event_type, data, agent_name, run_status)
+VALUES ($1,$2,$3,$4::jsonb,$5,$6)
+ON CONFLICT (run_id, event_seq) DO NOTHING`,
+		e.RunID, e.EventSeq, e.EventType, nullableJSON(e.Data), e.AgentName, string(e.RunStatus))
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `
+UPDATE agent_runs
+SET last_event_seq = GREATEST(last_event_seq, $2),
+    status = CASE WHEN $3 <> '' THEN $3 ELSE status END,
+    updated_at = now()
+WHERE id=$1`, e.RunID, e.EventSeq, string(e.RunStatus))
+	if err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (s *PostgresStore) ListEventsAfter(ctx context.Context, runID string, afterSeq int64) ([]Event, error) {
+	rows, err := s.pool.Query(ctx, `
+SELECT run_id, event_seq, event_type, data, agent_name, run_status, created_at
+FROM run_events WHERE run_id=$1 AND event_seq>$2 ORDER BY event_seq ASC`, runID, afterSeq)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]Event, 0)
+	for rows.Next() {
+		var e Event
+		var status string
+		var data []byte
+		if err := rows.Scan(&e.RunID, &e.EventSeq, &e.EventType, &data, &e.AgentName, &status, &e.CreatedAt); err != nil {
+			return nil, err
+		}
+		e.Data = data
+		e.RunStatus = runstatus.Status(status)
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+type scannable interface {
+	Scan(dest ...any) error
+}
+
+func scanRun(row scannable) (*Run, error) {
+	var r Run
+	var status string
+	var snap []byte
+	if err := row.Scan(
+		&r.ID, &r.RequestID, &r.SessionID, &r.AgentID, &r.AgentVersion, &status,
+		&snap, &r.DefinitionHash, &r.UserMessage, &r.TraceID,
+		&r.LastEventSeq, &r.ErrorCode, &r.ErrorMessage, &r.CreatedAt, &r.UpdatedAt,
+	); err != nil {
+		return nil, err
+	}
+	r.Status = runstatus.Status(status)
+	r.DefinitionSnapshot = snap
+	return &r, nil
+}
+
+func nullableJSON(b []byte) string {
+	if len(b) == 0 {
+		return "{}"
+	}
+	return string(b)
+}
+
+// Ensure schema helper for tests — ignore duplicate object errors.
+func ApplyMigration(ctx context.Context, pool *pgxpool.Pool, sql string) error {
+	_, err := pool.Exec(ctx, sql)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "42P07" { // duplicate_table
+		return nil
+	}
+	return err
+}

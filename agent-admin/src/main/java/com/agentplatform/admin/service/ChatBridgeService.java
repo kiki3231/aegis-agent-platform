@@ -91,16 +91,26 @@ public class ChatBridgeService {
 
             List<HistoryMessage> history = buildHistory(sid);
             final String traceId = UUID.randomUUID().toString().replace("-", "");
+            final String requestId = (req.getRequestId() == null || req.getRequestId().isBlank())
+                    ? UUID.randomUUID().toString().replace("-", "")
+                    : req.getRequestId();
 
-            AgentRequest grpcReq = AgentRequest.newBuilder()
+            AgentRequest.Builder grpcBuilder = AgentRequest.newBuilder()
                     .setSessionId(sid)
                     .setAgentId(String.valueOf(req.getAgentId()))
                     .setAgentVersion(version.getVersion())
                     .setUserMessage(req.getMessage())
                     .setTraceId(traceId)
+                    .setRequestId(requestId)
                     .setDefinition(toProtoDefinition(version))
-                    .addAllHistory(history)
-                    .build();
+                    .addAllHistory(history);
+            if (req.getRunId() != null && !req.getRunId().isBlank()) {
+                grpcBuilder.setRunId(req.getRunId());
+            }
+            if (req.getResumeFromSeq() != null && req.getResumeFromSeq() > 0) {
+                grpcBuilder.setResumeFromSeq(req.getResumeFromSeq());
+            }
+            AgentRequest grpcReq = grpcBuilder.build();
 
             AgentEngineGrpc.AgentEngineStub stub = AgentEngineGrpc.newStub(channel);
             CountDownLatch done = new CountDownLatch(1);
@@ -111,9 +121,13 @@ public class ChatBridgeService {
                 public void onNext(AgentEvent event) {
                     try {
                         String eventName = eventTypeName(event.getType());
-                        emitter.send(SseEmitter.event()
+                        SseEmitter.SseEventBuilder sse = SseEmitter.event()
                                 .name(eventName)
-                                .data(event.getData(), MediaType.APPLICATION_JSON));
+                                .data(event.getData(), MediaType.APPLICATION_JSON);
+                        if (event.getEventSeq() > 0) {
+                            sse.id(Long.toString(event.getEventSeq()));
+                        }
+                        emitter.send(sse);
 
                         if (event.getType() == AgentEvent.EventType.DONE) {
                             Map<?, ?> payload = mapper.readValue(event.getData(), Map.class);

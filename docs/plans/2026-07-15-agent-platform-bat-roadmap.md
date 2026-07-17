@@ -12,12 +12,13 @@
 
 ## 执行检查点
 
-- 当前阶段：阶段 1——执行协议与持久化状态机（待开始）
-- 当前状态：阶段 0 已完成，等待人工审查后进入阶段 1
-- 已完成阶段：阶段 0——可信工程基线
-- 已完成任务：私有仓库、原始基线提交、隔离阶段分支、CI、版本约束、开发规范、README、Go/Java/Compose 配置验证、Docker Compose 真实启动与依赖健康检查通过
-- 下一步：审查通过后开始阶段 1——在 proto 增加 request_id/run_id/event_seq，落地 agent_runs 等持久化状态机表
-- 最后更新：2026-07-16
+- 当前阶段：阶段 2——跨实例恢复与流式续传（待开始）
+- 当前状态：阶段 1 已收尾沉淀，等待进入阶段 2
+- 已完成阶段：阶段 0（PR #1）；阶段 1——执行协议与持久化状态机（PR #10）
+- 阶段 1 交付：协议字段；RunStatus；run 持久化表；request_id 幂等建 run；事件追加；发布 definition_hash；见 `docs/reports/stage-1-baseline.md`
+- 阶段 1 延期项：ReAct 显式状态机重构 → 并入阶段 2（与 checkpoint/恢复对齐）
+- 下一步：从最新 `main` 创建 `feat/stage-2-ha-recovery`，实现 Redis owner lease、安全检查点与 SSE Last-Event-ID 续传
+- 最后更新：2026-07-18
 
 ## 事实基线
 

@@ -74,41 +74,48 @@ public final class AgentProto {
       descriptor;
   static {
     java.lang.String[] descriptorData = {
-      "\n\013agent.proto\022\010agent.v1\"\315\001\n\014AgentRequest" +
+      "\n\013agent.proto\022\010agent.v1\"\212\002\n\014AgentRequest" +
       "\022\022\n\nsession_id\030\001 \001(\t\022\020\n\010agent_id\030\002 \001(\t\022\025" +
       "\n\ragent_version\030\003 \001(\005\022\024\n\014user_message\030\004 " +
       "\001(\t\022-\n\ndefinition\030\005 \001(\0132\031.agent.v1.Agent" +
       "Definition\022)\n\007history\030\006 \003(\0132\030.agent.v1.H" +
-      "istoryMessage\022\020\n\010trace_id\030\007 \001(\t\"\317\001\n\017Agen" +
-      "tDefinition\022\025\n\rsystem_prompt\030\001 \001(\t\022\r\n\005mo" +
-      "del\030\002 \001(\t\022\023\n\013temperature\030\003 \001(\001\022\020\n\010tool_i" +
-      "ds\030\004 \003(\003\022\016\n\006kb_ids\030\005 \003(\003\022\014\n\004mode\030\006 \001(\t\022\026" +
-      "\n\016max_iterations\030\007 \001(\005\022\023\n\013mcp_servers\030\010 " +
-      "\003(\t\022$\n\007workers\030\t \003(\0132\023.agent.v1.WorkerRe" +
-      "f\"\206\001\n\tWorkerRef\022\020\n\010agent_id\030\001 \001(\t\022\025\n\rage" +
-      "nt_version\030\002 \001(\005\022\014\n\004name\030\003 \001(\t\022\023\n\013descri" +
-      "ption\030\004 \001(\t\022-\n\ndefinition\030\005 \001(\0132\031.agent." +
-      "v1.AgentDefinition\"^\n\016HistoryMessage\022\014\n\004" +
-      "role\030\001 \001(\t\022\017\n\007content\030\002 \001(\t\022\027\n\017tool_call" +
-      "s_json\030\003 \001(\t\022\024\n\014tool_call_id\030\004 \001(\t\"\222\002\n\nA" +
-      "gentEvent\022\022\n\nsession_id\030\001 \001(\t\022,\n\004type\030\002 " +
-      "\001(\0162\036.agent.v1.AgentEvent.EventType\022\014\n\004d" +
-      "ata\030\003 \001(\t\022\024\n\014timestamp_ms\030\004 \001(\003\022\022\n\nagent" +
-      "_name\030\005 \001(\t\"\211\001\n\tEventType\022\032\n\026EVENT_TYPE_" +
-      "UNSPECIFIED\020\000\022\013\n\007THOUGHT\020\001\022\r\n\tTOOL_CALL\020" +
-      "\002\022\017\n\013TOOL_RESULT\020\003\022\023\n\017CONFIRM_REQUEST\020\004\022" +
-      "\t\n\005TOKEN\020\005\022\010\n\004DONE\020\006\022\t\n\005ERROR\020\007\" \n\nSessi" +
-      "onRef\022\022\n\nsession_id\030\001 \001(\t\"Y\n\020ToolConfirm" +
-      "ation\022\022\n\nsession_id\030\001 \001(\t\022\017\n\007call_id\030\002 \001" +
-      "(\t\022\020\n\010approved\030\003 \001(\010\022\016\n\006reason\030\004 \001(\t\"\007\n\005" +
-      "Empty2\275\001\n\013AgentEngine\0226\n\004Chat\022\026.agent.v1" +
-      ".AgentRequest\032\024.agent.v1.AgentEvent0\001\0226\n" +
-      "\rCancelSession\022\024.agent.v1.SessionRef\032\017.a" +
-      "gent.v1.Empty\022>\n\017ConfirmToolCall\022\032.agent" +
-      ".v1.ToolConfirmation\032\017.agent.v1.EmptyBh\n" +
-      "\034com.agentplatform.admin.grpcB\nAgentProt" +
-      "oP\001Z:github.com/agent-platform/agent-eng" +
-      "ine/api/agentpb;agentpbb\006proto3"
+      "istoryMessage\022\020\n\010trace_id\030\007 \001(\t\022\022\n\nreque" +
+      "st_id\030\010 \001(\t\022\016\n\006run_id\030\t \001(\t\022\027\n\017resume_fr" +
+      "om_seq\030\n \001(\003\"\317\001\n\017AgentDefinition\022\025\n\rsyst" +
+      "em_prompt\030\001 \001(\t\022\r\n\005model\030\002 \001(\t\022\023\n\013temper" +
+      "ature\030\003 \001(\001\022\020\n\010tool_ids\030\004 \003(\003\022\016\n\006kb_ids\030" +
+      "\005 \003(\003\022\014\n\004mode\030\006 \001(\t\022\026\n\016max_iterations\030\007 " +
+      "\001(\005\022\023\n\013mcp_servers\030\010 \003(\t\022$\n\007workers\030\t \003(" +
+      "\0132\023.agent.v1.WorkerRef\"\206\001\n\tWorkerRef\022\020\n\010" +
+      "agent_id\030\001 \001(\t\022\025\n\ragent_version\030\002 \001(\005\022\014\n" +
+      "\004name\030\003 \001(\t\022\023\n\013description\030\004 \001(\t\022-\n\ndefi" +
+      "nition\030\005 \001(\0132\031.agent.v1.AgentDefinition\"" +
+      "^\n\016HistoryMessage\022\014\n\004role\030\001 \001(\t\022\017\n\007conte" +
+      "nt\030\002 \001(\t\022\027\n\017tool_calls_json\030\003 \001(\t\022\024\n\014too" +
+      "l_call_id\030\004 \001(\t\"\336\002\n\nAgentEvent\022\022\n\nsessio" +
+      "n_id\030\001 \001(\t\022,\n\004type\030\002 \001(\0162\036.agent.v1.Agen" +
+      "tEvent.EventType\022\014\n\004data\030\003 \001(\t\022\024\n\014timest" +
+      "amp_ms\030\004 \001(\003\022\022\n\nagent_name\030\005 \001(\t\022\021\n\teven" +
+      "t_seq\030\006 \001(\003\022\016\n\006run_id\030\007 \001(\t\022\'\n\nrun_statu" +
+      "s\030\010 \001(\0162\023.agent.v1.RunStatus\"\211\001\n\tEventTy" +
+      "pe\022\032\n\026EVENT_TYPE_UNSPECIFIED\020\000\022\013\n\007THOUGH" +
+      "T\020\001\022\r\n\tTOOL_CALL\020\002\022\017\n\013TOOL_RESULT\020\003\022\023\n\017C" +
+      "ONFIRM_REQUEST\020\004\022\t\n\005TOKEN\020\005\022\010\n\004DONE\020\006\022\t\n" +
+      "\005ERROR\020\007\" \n\nSessionRef\022\022\n\nsession_id\030\001 \001" +
+      "(\t\"Y\n\020ToolConfirmation\022\022\n\nsession_id\030\001 \001" +
+      "(\t\022\017\n\007call_id\030\002 \001(\t\022\020\n\010approved\030\003 \001(\010\022\016\n" +
+      "\006reason\030\004 \001(\t\"\007\n\005Empty*\220\001\n\tRunStatus\022\032\n\026" +
+      "RUN_STATUS_UNSPECIFIED\020\000\022\013\n\007PENDING\020\001\022\013\n" +
+      "\007RUNNING\020\002\022\023\n\017WAITING_CONFIRM\020\003\022\r\n\tSUCCE" +
+      "EDED\020\004\022\n\n\006FAILED\020\005\022\r\n\tCANCELLED\020\006\022\016\n\nREC" +
+      "OVERING\020\0072\275\001\n\013AgentEngine\0226\n\004Chat\022\026.agen" +
+      "t.v1.AgentRequest\032\024.agent.v1.AgentEvent0" +
+      "\001\0226\n\rCancelSession\022\024.agent.v1.SessionRef" +
+      "\032\017.agent.v1.Empty\022>\n\017ConfirmToolCall\022\032.a" +
+      "gent.v1.ToolConfirmation\032\017.agent.v1.Empt" +
+      "yBh\n\034com.agentplatform.admin.grpcB\nAgent" +
+      "ProtoP\001Z:github.com/agent-platform/agent" +
+      "-engine/api/agentpb;agentpbb\006proto3"
     };
     descriptor = com.google.protobuf.Descriptors.FileDescriptor
       .internalBuildGeneratedFileFrom(descriptorData,
@@ -119,7 +126,7 @@ public final class AgentProto {
     internal_static_agent_v1_AgentRequest_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessage.FieldAccessorTable(
         internal_static_agent_v1_AgentRequest_descriptor,
-        new java.lang.String[] { "SessionId", "AgentId", "AgentVersion", "UserMessage", "Definition", "History", "TraceId", });
+        new java.lang.String[] { "SessionId", "AgentId", "AgentVersion", "UserMessage", "Definition", "History", "TraceId", "RequestId", "RunId", "ResumeFromSeq", });
     internal_static_agent_v1_AgentDefinition_descriptor =
       getDescriptor().getMessageTypes().get(1);
     internal_static_agent_v1_AgentDefinition_fieldAccessorTable = new
@@ -143,7 +150,7 @@ public final class AgentProto {
     internal_static_agent_v1_AgentEvent_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessage.FieldAccessorTable(
         internal_static_agent_v1_AgentEvent_descriptor,
-        new java.lang.String[] { "SessionId", "Type", "Data", "TimestampMs", "AgentName", });
+        new java.lang.String[] { "SessionId", "Type", "Data", "TimestampMs", "AgentName", "EventSeq", "RunId", "RunStatus", });
     internal_static_agent_v1_SessionRef_descriptor =
       getDescriptor().getMessageTypes().get(5);
     internal_static_agent_v1_SessionRef_fieldAccessorTable = new
