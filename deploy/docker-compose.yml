@@ -98,6 +98,71 @@ services:
     volumes:
       - grafana_data:/var/lib/grafana
 
+  # ---- 双 Engine + Envoy gRPC LB（阶段 2）----
+  # Admin 指向 localhost:50050；单机本地调试仍可用裸 :50051。
+  engine-a:
+    build:
+      context: ../agent-engine
+      dockerfile: Dockerfile
+    container_name: ap-engine-a
+    environment:
+      GRPC_ADDR: ":50051"
+      METRICS_ADDR: ":9091"
+      REDIS_ADDR: redis:6379
+      POSTGRES_DSN: postgres://agent:agent123@postgres:5432/agent_platform?sslmode=disable
+      ETCD_ADDR: etcd:2379
+      ENGINE_OWNER_ID: engine-a
+      LEASE_TTL: 30s
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9091/readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 15s
+
+  engine-b:
+    build:
+      context: ../agent-engine
+      dockerfile: Dockerfile
+    container_name: ap-engine-b
+    environment:
+      GRPC_ADDR: ":50051"
+      METRICS_ADDR: ":9091"
+      REDIS_ADDR: redis:6379
+      POSTGRES_DSN: postgres://agent:agent123@postgres:5432/agent_platform?sslmode=disable
+      ETCD_ADDR: etcd:2379
+      ENGINE_OWNER_ID: engine-b
+      LEASE_TTL: 30s
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9091/readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 15s
+
+  engine-lb:
+    image: envoyproxy/envoy:v1.31.5
+    container_name: ap-engine-lb
+    ports:
+      - "50050:50051"
+      - "9901:9901"
+    volumes:
+      - ./envoy-engine.yaml:/etc/envoy/envoy.yaml:ro
+    depends_on:
+      - engine-a
+      - engine-b
+    command: ["-c", "/etc/envoy/envoy.yaml", "--log-level", "info"]
+
 volumes:
   pg_data:
   etcd_data:

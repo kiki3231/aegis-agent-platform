@@ -48,9 +48,16 @@ func NewRunner(registry *tool.Registry, loop *planner.ReactLoop, defaultModel st
 	}
 }
 
+// RunExtras 阶段 2 恢复相关可选参数。
+type RunExtras struct {
+	Checkpoints  planner.CheckpointSink
+	Resume       *planner.ResumeState
+	FencingToken int64
+}
+
 // Run 执行单 Agent 会话轮次。
 // budget 为多 Agent 共享 token 预算（单 Agent 传 nil）；agentName 用于事件来源标识。
-func (r *Runner) Run(ctx context.Context, sessionID, agentName string, def *Definition, history []llm.Message, userMessage string, budget *planner.TokenBudget, emitter planner.Emitter) (*planner.FinalResult, error) {
+func (r *Runner) Run(ctx context.Context, sessionID, agentName string, def *Definition, history []llm.Message, userMessage string, budget *planner.TokenBudget, emitter planner.Emitter, extras *RunExtras) (*planner.FinalResult, error) {
 	// 单 Agent 超时边界（父 ctx 可能是多 Agent 全局 120s 或 gRPC stream ctx）
 	runCtx, cancel := context.WithTimeout(ctx, r.agentTimeout)
 	defer cancel()
@@ -62,7 +69,7 @@ func (r *Runner) Run(ctx context.Context, sessionID, agentName string, def *Defi
 
 	tools := r.registry.Resolve(def.ToolIDs, def.McpServers)
 
-	return r.loop.Run(runCtx, planner.Options{
+	opts := planner.Options{
 		SessionID:      sessionID,
 		AgentName:      agentName,
 		Model:          model,
@@ -71,7 +78,14 @@ func (r *Runner) Run(ctx context.Context, sessionID, agentName string, def *Defi
 		MaxIterations:  def.MaxIterations,
 		ConfirmTimeout: r.confirmTimeout,
 		TokenBudget:    budget,
-	}, tools, history, userMessage, emitter)
+	}
+	if extras != nil {
+		opts.Checkpoints = extras.Checkpoints
+		opts.Resume = extras.Resume
+		opts.FencingToken = extras.FencingToken
+	}
+
+	return r.loop.Run(runCtx, opts, tools, history, userMessage, emitter)
 }
 
 // ---- 会话取消管理 ----

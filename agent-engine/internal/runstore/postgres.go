@@ -161,6 +161,83 @@ FROM run_events WHERE run_id=$1 AND event_seq>$2 ORDER BY event_seq ASC`, runID,
 	return out, rows.Err()
 }
 
+func (s *PostgresStore) SaveCheckpoint(ctx context.Context, runID, kind string, payload []byte) (Checkpoint, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Checkpoint{}, err
+	}
+	defer tx.Rollback(ctx)
+
+	var next int64
+	err = tx.QueryRow(ctx, `
+SELECT COALESCE(MAX(checkpoint_seq), 0) + 1 FROM run_checkpoints WHERE run_id=$1`, runID).Scan(&next)
+	if err != nil {
+		return Checkpoint{}, err
+	}
+	var created time.Time
+	err = tx.QueryRow(ctx, `
+INSERT INTO run_checkpoints (run_id, checkpoint_seq, kind, payload)
+VALUES ($1,$2,$3,$4::jsonb)
+RETURNING created_at`, runID, next, kind, nullableJSON(payload)).Scan(&created)
+	if err != nil {
+		return Checkpoint{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Checkpoint{}, err
+	}
+	return Checkpoint{
+		RunID:         runID,
+		CheckpointSeq: next,
+		Kind:          kind,
+		Payload:       append([]byte(nil), payload...),
+		CreatedAt:     created,
+	}, nil
+}
+
+func (s *PostgresStore) LatestCheckpoint(ctx context.Context, runID string) (*Checkpoint, error) {
+	var cp Checkpoint
+	var payload []byte
+	err := s.pool.QueryRow(ctx, `
+SELECT run_id, checkpoint_seq, kind, payload, created_at
+FROM run_checkpoints WHERE run_id=$1
+ORDER BY checkpoint_seq DESC LIMIT 1`, runID).Scan(
+		&cp.RunID, &cp.CheckpointSeq, &cp.Kind, &payload, &cp.CreatedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	cp.Payload = payload
+	return &cp, nil
+}
+
+func (s *PostgresStore) ListNonTerminalUpdatedBefore(ctx context.Context, before time.Time) ([]Run, error) {
+	rows, err := s.pool.Query(ctx, `
+SELECT id, request_id, session_id, agent_id, agent_version, status,
+  definition_snapshot, definition_hash, user_message, trace_id,
+  last_event_seq, error_code, error_message, created_at, updated_at
+FROM agent_runs
+WHERE status NOT IN ('SUCCEEDED','FAILED','CANCELLED')
+  AND updated_at < $1
+ORDER BY updated_at ASC
+LIMIT 100`, before)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]Run, 0)
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *r)
+	}
+	return out, rows.Err()
+}
+
 type scannable interface {
 	Scan(dest ...any) error
 }

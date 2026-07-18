@@ -12,6 +12,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/agent-platform/agent-engine/internal/llm"
+	"github.com/agent-platform/agent-engine/internal/runstore"
 	"github.com/agent-platform/agent-engine/internal/tool"
 )
 
@@ -25,6 +26,13 @@ type Options struct {
 	MaxIterations  int
 	ConfirmTimeout time.Duration
 	TokenBudget    *TokenBudget // 多 Agent 共享预算，可为 nil
+
+	// Checkpoints 可选：在 LLM/工具安全边界写入检查点（阶段 2）。
+	Checkpoints CheckpointSink
+	// FencingToken 写入检查点，供旧 owner 写入对账（由上层 lease 门控）。
+	FencingToken int64
+	// Resume 非 nil 时从检查点状态继续，而非重建初始消息。
+	Resume *ResumeState
 }
 
 // TokenBudget 跨 Agent 共享的 token 预算（supervisor 场景硬约束）
@@ -48,7 +56,7 @@ type FinalResult struct {
 	Usage      llm.Usage
 }
 
-// ReactLoop 单 Agent ReAct 执行器
+// ReactLoop 单 Agent ReAct 执行器（显式步骤驱动 + 检查点边界）。
 type ReactLoop struct {
 	llmClient  llm.Client
 	executor   *tool.Executor
@@ -60,31 +68,14 @@ func NewReactLoop(llmClient llm.Client, executor *tool.Executor, ctxMgr *Context
 	return &ReactLoop{llmClient: llmClient, executor: executor, ctxMgr: ctxMgr, confirmHub: hub}
 }
 
-// Run 执行 ReAct 循环直至 final answer / 达上限 / 超时。
-// 过程事件通过 emitter 实时发射；返回最终结果。
-//
-// 可靠性设计（文档 5.5）：
-//   - max_iterations 上限，最后一次注入收敛指令；
-//   - 相同 tool_call（工具名+参数哈希）连续重复 2 次 -> 判定循环，注入收敛指令；
-//   - 工具并发执行（errgroup），各自独立超时；
-//   - ctx 级联取消：全局超时/用户取消传导到所有下游。
+// Run 执行 ReAct 直至 final answer / 达上限 / 超时。
+// 步骤：CallLLM -> ExecTools -> CallLLM ... -> Done；与 checkpoint 恢复对齐。
 func (r *ReactLoop) Run(ctx context.Context, opts Options, tools []*tool.Tool, history []llm.Message, userMessage string, emitter Emitter) (*FinalResult, error) {
 	maxIter := opts.MaxIterations
 	if maxIter <= 0 {
 		maxIter = 10
 	}
 
-	// 组装初始消息
-	msgs := make([]llm.Message, 0, len(history)+2)
-	if opts.SystemPrompt != "" {
-		msgs = append(msgs, llm.Message{Role: "system", Content: opts.SystemPrompt})
-	}
-	msgs = append(msgs, history...)
-	if userMessage != "" {
-		msgs = append(msgs, llm.Message{Role: "user", Content: userMessage})
-	}
-
-	// function calling 工具声明
 	schemas := make([]llm.ToolSchema, 0, len(tools))
 	toolByName := map[string]*tool.Tool{}
 	for _, t := range tools {
@@ -103,100 +94,171 @@ func (r *ReactLoop) Run(ctx context.Context, opts Options, tools []*tool.Tool, h
 	var lastCallSig string
 	repeatCount := 0
 	convergedInjected := false
+	var pendingTools []llm.ToolCall
+	var pendingContent string
+	finalAnswer := ""
 
-	for iter := 1; iter <= maxIter; iter++ {
+	step, iter := initialStepFromResume(opts.Resume)
+	var msgs []llm.Message
+
+	if opts.Resume != nil && opts.Resume.FinalAnswer != "" {
+		return &FinalResult{Answer: opts.Resume.FinalAnswer, Iterations: iter, Usage: totalUsage}, nil
+	}
+	if opts.Resume != nil && len(opts.Resume.Messages) > 0 {
+		msgs = append([]llm.Message(nil), opts.Resume.Messages...)
+		lastCallSig = opts.Resume.LastCallSig
+		repeatCount = opts.Resume.RepeatCount
+		convergedInjected = opts.Resume.ConvergedInjected
+		pendingTools = opts.Resume.PendingToolCalls
+	} else {
+		msgs = make([]llm.Message, 0, len(history)+2)
+		if opts.SystemPrompt != "" {
+			msgs = append(msgs, llm.Message{Role: "system", Content: opts.SystemPrompt})
+		}
+		msgs = append(msgs, history...)
+		if userMessage != "" {
+			msgs = append(msgs, llm.Message{Role: "user", Content: userMessage})
+		}
+		step = StepCallLLM
+		iter = 1
+	}
+
+	for {
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		default:
 		}
 
-		// a. 上下文预算管理
-		msgs = r.ctxMgr.Compact(ctx, opts.SessionID, msgs)
+		switch step {
+		case StepDone:
+			return &FinalResult{Answer: finalAnswer, Iterations: iter, Usage: totalUsage}, nil
 
-		// 最后一轮：注入收敛指令，禁用工具强制作答
-		effectiveSchemas := schemas
-		if iter == maxIter && !convergedInjected {
-			msgs = append(msgs, convergeMessage())
-			effectiveSchemas = nil
-			convergedInjected = true
-		}
+		case StepCallLLM:
+			if iter > maxIter {
+				step = StepConverge
+				continue
+			}
+			msgs = r.ctxMgr.Compact(ctx, opts.SessionID, msgs)
+			effectiveSchemas := schemas
+			if iter == maxIter && !convergedInjected {
+				msgs = append(msgs, convergeMessage())
+				effectiveSchemas = nil
+				convergedInjected = true
+			}
 
-		// b. 调 LLM。流式回调只在可能是 final answer 时向外吐 token
-		onChunk := func(c llm.StreamChunk) {
-			_ = EmitJSON(ctx, emitter, opts.SessionID, EventToken, opts.AgentName, map[string]string{"content": c.ContentDelta})
-		}
-		resp, err := r.llmClient.Chat(ctx, llm.Request{
-			Model:       opts.Model,
-			Messages:    msgs,
-			Tools:       effectiveSchemas,
-			Temperature: opts.Temperature,
-		}, onChunk)
-		if err != nil {
-			return nil, fmt.Errorf("LLM 调用失败(第%d轮): %w", iter, err)
-		}
-		totalUsage.PromptTokens += resp.Usage.PromptTokens
-		totalUsage.CompletionTokens += resp.Usage.CompletionTokens
-		totalUsage.TotalTokens += resp.Usage.TotalTokens
-
-		// 多 Agent 总预算硬约束
-		if opts.TokenBudget.Add(resp.Usage.TotalTokens) && !convergedInjected {
-			msgs = append(msgs, convergeMessage())
-			convergedInjected = true
-		}
-
-		// d. final answer：结束
-		if len(resp.ToolCalls) == 0 {
-			return &FinalResult{Answer: resp.Content, Iterations: iter, Usage: totalUsage}, nil
-		}
-
-		// 有思考文本时发 thought 事件
-		if resp.Content != "" {
-			_ = EmitJSON(ctx, emitter, opts.SessionID, EventThought, opts.AgentName, map[string]any{
-				"iteration": iter, "content": resp.Content,
+			r.saveCheckpoint(ctx, opts.Checkpoints, runstore.CheckpointPreLLM, CheckpointPayload{
+				Messages: msgs, Iteration: iter,
+				LastCallSig: lastCallSig, RepeatCount: repeatCount,
+				ConvergedInjected: convergedInjected, FencingToken: opts.FencingToken,
 			})
-		}
 
-		// 死循环检测：相同 tool_call 连续重复
-		sig := callsSignature(resp.ToolCalls)
-		if sig == lastCallSig {
-			repeatCount++
-		} else {
-			repeatCount = 0
-			lastCallSig = sig
-		}
+			onChunk := func(c llm.StreamChunk) {
+				_ = EmitJSON(ctx, emitter, opts.SessionID, EventToken, opts.AgentName, map[string]string{"content": c.ContentDelta})
+			}
+			resp, err := r.llmClient.Chat(ctx, llm.Request{
+				Model:       opts.Model,
+				Messages:    msgs,
+				Tools:       effectiveSchemas,
+				Temperature: opts.Temperature,
+			}, onChunk)
+			if err != nil {
+				return nil, fmt.Errorf("LLM 调用失败(第%d轮): %w", iter, err)
+			}
+			totalUsage.PromptTokens += resp.Usage.PromptTokens
+			totalUsage.CompletionTokens += resp.Usage.CompletionTokens
+			totalUsage.TotalTokens += resp.Usage.TotalTokens
 
-		// assistant 消息（带 tool_calls）入上下文
-		msgs = append(msgs, llm.Message{Role: "assistant", Content: resp.Content, ToolCalls: resp.ToolCalls})
+			if opts.TokenBudget.Add(resp.Usage.TotalTokens) && !convergedInjected {
+				msgs = append(msgs, convergeMessage())
+				convergedInjected = true
+			}
 
-		// c. 并发执行工具
-		results, err := r.executeCalls(ctx, opts, resp.ToolCalls, toolByName, emitter)
-		if err != nil {
-			return nil, err
-		}
-		msgs = append(msgs, results...)
+			r.saveCheckpoint(ctx, opts.Checkpoints, runstore.CheckpointPostLLM, CheckpointPayload{
+				Messages:  append(msgs, llm.Message{Role: "assistant", Content: resp.Content, ToolCalls: resp.ToolCalls}),
+				Iteration: iter, ToolCalls: resp.ToolCalls,
+				LastCallSig: lastCallSig, RepeatCount: repeatCount,
+				ConvergedInjected: convergedInjected, FencingToken: opts.FencingToken,
+			})
 
-		// 重复 2 次即注入收敛指令（下一轮禁不了工具，但强指令通常足够）
-		if repeatCount >= 2 && !convergedInjected {
-			msgs = append(msgs, convergeMessage())
-			convergedInjected = true
+			if len(resp.ToolCalls) == 0 {
+				finalAnswer = resp.Content
+				step = StepDone
+				continue
+			}
+			if resp.Content != "" {
+				_ = EmitJSON(ctx, emitter, opts.SessionID, EventThought, opts.AgentName, map[string]any{
+					"iteration": iter, "content": resp.Content,
+				})
+			}
+			sig := callsSignature(resp.ToolCalls)
+			if sig == lastCallSig {
+				repeatCount++
+			} else {
+				repeatCount = 0
+				lastCallSig = sig
+			}
+			if !messageHasAssistantToolCalls(msgs, resp.ToolCalls) {
+				msgs = append(msgs, llm.Message{Role: "assistant", Content: resp.Content, ToolCalls: resp.ToolCalls})
+			}
+			pendingTools = resp.ToolCalls
+			pendingContent = resp.Content
+			step = StepExecTools
+
+		case StepExecTools:
+			if len(pendingTools) == 0 {
+				step = StepCallLLM
+				iter++
+				continue
+			}
+			_ = pendingContent // 已在 CallLLM 发出 thought
+			r.saveCheckpoint(ctx, opts.Checkpoints, runstore.CheckpointPreTool, CheckpointPayload{
+				Messages: msgs, Iteration: iter, ToolCalls: pendingTools,
+				LastCallSig: lastCallSig, RepeatCount: repeatCount,
+				ConvergedInjected: convergedInjected, FencingToken: opts.FencingToken,
+			})
+
+			results, err := r.executeCalls(ctx, opts, pendingTools, toolByName, emitter)
+			if err != nil {
+				return nil, err
+			}
+			msgs = append(msgs, results...)
+
+			r.saveCheckpoint(ctx, opts.Checkpoints, runstore.CheckpointPostTool, CheckpointPayload{
+				Messages: msgs, Iteration: iter,
+				LastCallSig: lastCallSig, RepeatCount: repeatCount,
+				ConvergedInjected: convergedInjected, FencingToken: opts.FencingToken,
+			})
+
+			if repeatCount >= 2 && !convergedInjected {
+				msgs = append(msgs, convergeMessage())
+				convergedInjected = true
+			}
+			pendingTools = nil
+			pendingContent = ""
+			iter++
+			step = StepCallLLM
+
+		case StepConverge:
+			resp, err := r.llmClient.Chat(ctx, llm.Request{
+				Model:       opts.Model,
+				Messages:    append(msgs, convergeMessage()),
+				Temperature: opts.Temperature,
+			}, func(c llm.StreamChunk) {
+				_ = EmitJSON(ctx, emitter, opts.SessionID, EventToken, opts.AgentName, map[string]string{"content": c.ContentDelta})
+			})
+			if err != nil {
+				return nil, fmt.Errorf("收敛调用失败: %w", err)
+			}
+			totalUsage.TotalTokens += resp.Usage.TotalTokens
+			finalAnswer = resp.Content
+			iter = maxIter
+			step = StepDone
+
+		default:
+			return nil, fmt.Errorf("unknown react step: %s", step)
 		}
 	}
-
-	// 达上限仍未终止：收敛指令已在最后一轮注入并强制无工具作答过；
-	// 走到这里说明异常，直接兜底再调一次（无工具）
-	resp, err := r.llmClient.Chat(ctx, llm.Request{
-		Model:       opts.Model,
-		Messages:    append(msgs, convergeMessage()),
-		Temperature: opts.Temperature,
-	}, func(c llm.StreamChunk) {
-		_ = EmitJSON(ctx, emitter, opts.SessionID, EventToken, opts.AgentName, map[string]string{"content": c.ContentDelta})
-	})
-	if err != nil {
-		return nil, fmt.Errorf("收敛调用失败: %w", err)
-	}
-	totalUsage.TotalTokens += resp.Usage.TotalTokens
-	return &FinalResult{Answer: resp.Content, Iterations: maxIter, Usage: totalUsage}, nil
 }
 
 // executeCalls 并发执行本轮全部 tool_calls，返回 tool role 消息（保持原顺序）
@@ -208,7 +270,7 @@ func (r *ReactLoop) executeCalls(ctx context.Context, opts Options, calls []llm.
 		g.Go(func() error {
 			output := r.executeOne(gctx, opts, call, toolByName, emitter)
 			results[i] = llm.Message{Role: "tool", Content: output, ToolCallID: call.ID}
-			return nil // 工具失败不终止循环，错误已包装进 observation
+			return nil
 		})
 	}
 	if err := g.Wait(); err != nil {
@@ -233,7 +295,6 @@ func (r *ReactLoop) executeOne(ctx context.Context, opts Options, call llm.ToolC
 		return msg
 	}
 
-	// 危险操作 human-in-the-loop
 	if t.Def.RequiresConfirmation {
 		timeout := opts.ConfirmTimeout
 		if timeout <= 0 {
@@ -274,7 +335,17 @@ func convergeMessage() llm.Message {
 	}
 }
 
-// callsSignature 工具名+参数哈希，用于重复调用检测
+func messageHasAssistantToolCalls(msgs []llm.Message, calls []llm.ToolCall) bool {
+	if len(msgs) == 0 || len(calls) == 0 {
+		return false
+	}
+	last := msgs[len(msgs)-1]
+	if last.Role != "assistant" || len(last.ToolCalls) != len(calls) {
+		return false
+	}
+	return callsSignature(last.ToolCalls) == callsSignature(calls)
+}
+
 func callsSignature(calls []llm.ToolCall) string {
 	h := sha256.New()
 	for _, c := range calls {
