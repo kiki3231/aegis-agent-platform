@@ -82,4 +82,6 @@ type Store interface {
 	SaveCheckpoint(ctx context.Context, runID, kind string, payload []byte) (Checkpoint, error)
 	// LatestCheckpoint 返回最近检查点；无则 ErrNotFound。
 	LatestCheckpoint(ctx context.Context, runID string) (*Checkpoint, error)
+	// ListNonTerminalUpdatedBefore 列出 updated_at < before 的非终态 run（恢复扫描用）。
+	ListNonTerminalUpdatedBefore(ctx context.Context, before time.Time) ([]Run, error)
 }

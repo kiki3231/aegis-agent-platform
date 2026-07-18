@@ -178,6 +178,24 @@ func (s *MemoryStore) LatestCheckpoint(_ context.Context, runID string) (*Checkp
 	return &cp, nil
 }
 
+func (s *MemoryStore) ListNonTerminalUpdatedBefore(_ context.Context, before time.Time) ([]Run, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]Run, 0)
+	for _, r := range s.byID {
+		if runstatus.Terminal(r.Status) {
+			continue
+		}
+		if r.UpdatedAt.Before(before) {
+			out = append(out, *cloneRun(r))
+			if len(out) >= 100 {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
 func cloneRun(r *Run) *Run {
 	if r == nil {
 		return nil

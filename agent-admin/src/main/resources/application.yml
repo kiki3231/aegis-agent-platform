@@ -31,6 +31,7 @@ management:
 
 agent:
   engine:
+    # 单 Engine 本地：localhost:50051；Compose 双 Engine LB：localhost:50050
     grpc-target: ${AGENT_ENGINE_GRPC_TARGET:localhost:50051}
   etcd:
     endpoints: ${ETCD_ENDPOINTS:http://localhost:2379}
