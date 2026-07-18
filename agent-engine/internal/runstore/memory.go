@@ -15,6 +15,7 @@ type MemoryStore struct {
 	byID        map[string]*Run
 	byRequestID map[string]string
 	events      map[string][]Event
+	checkpoints map[string][]Checkpoint
 }
 
 func NewMemoryStore() *MemoryStore {
@@ -22,6 +23,7 @@ func NewMemoryStore() *MemoryStore {
 		byID:        make(map[string]*Run),
 		byRequestID: make(map[string]string),
 		events:      make(map[string][]Event),
+		checkpoints: make(map[string][]Checkpoint),
 	}
 }
 
@@ -137,6 +139,43 @@ func (s *MemoryStore) ListEventsAfter(_ context.Context, runID string, afterSeq 
 		}
 	}
 	return out, nil
+}
+
+func (s *MemoryStore) SaveCheckpoint(_ context.Context, runID, kind string, payload []byte) (Checkpoint, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.byID[runID]; !ok {
+		return Checkpoint{}, ErrNotFound
+	}
+	list := s.checkpoints[runID]
+	var next int64 = 1
+	if n := len(list); n > 0 {
+		next = list[n-1].CheckpointSeq + 1
+	}
+	cp := Checkpoint{
+		RunID:         runID,
+		CheckpointSeq: next,
+		Kind:          kind,
+		Payload:       append([]byte(nil), payload...),
+		CreatedAt:     time.Now().UTC(),
+	}
+	s.checkpoints[runID] = append(list, cp)
+	return cp, nil
+}
+
+func (s *MemoryStore) LatestCheckpoint(_ context.Context, runID string) (*Checkpoint, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.byID[runID]; !ok {
+		return nil, ErrNotFound
+	}
+	list := s.checkpoints[runID]
+	if len(list) == 0 {
+		return nil, ErrNotFound
+	}
+	cp := list[len(list)-1]
+	cp.Payload = append([]byte(nil), cp.Payload...)
+	return &cp, nil
 }
 
 func cloneRun(r *Run) *Run {

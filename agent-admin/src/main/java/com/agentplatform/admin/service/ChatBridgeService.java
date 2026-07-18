@@ -61,6 +61,7 @@ public class ChatBridgeService {
     /**
      * 对话入口：gRPC stream -> SSE 事件流，消息落库。
      * SSE 事件名与引擎 AgentEvent 类型对齐（thought/tool_call/...）。
+     * 支持 Last-Event-ID / resumeFromSeq 续传（at-least-once，允许重复）。
      */
     public SseEmitter chat(ChatRequest req) {
         SseEmitter emitter = new SseEmitter(120_000L);
@@ -74,11 +75,16 @@ public class ChatBridgeService {
             sessionId = UUID.randomUUID().toString().replace("-", "");
         }
         final String sid = sessionId;
+        final boolean isResume = req.getResumeFromSeq() != null && req.getResumeFromSeq() > 0;
 
         String lockKey = "session:lock:" + sid;
-        boolean locked = tryLock(lockKey);
+        Boolean locked = tryLock(lockKey);
+        if (locked == null) {
+            completeWithError(emitter, "REDIS_UNAVAILABLE", "Redis 不可用，拒绝无锁执行（fail-closed）");
+            return;
+        }
         if (!locked) {
-            completeWithError(emitter, "会话忙，请稍后再试（同 session 并发消息被串行化）");
+            completeWithError(emitter, "SESSION_BUSY", "会话忙，请稍后再试（同 session 并发消息被串行化）");
             return;
         }
 
@@ -86,8 +92,10 @@ public class ChatBridgeService {
             AgentVersionEntity version = agentService.getPublishedVersion(req.getAgentId());
             ensureSession(sid, req, version);
 
-            // 落库用户消息
-            saveMessage(sid, "user", req.getMessage(), null, null, null);
+            // 续传不重复落库用户消息
+            if (!isResume) {
+                saveMessage(sid, "user", req.getMessage(), null, null, null);
+            }
 
             List<HistoryMessage> history = buildHistory(sid);
             final String traceId = UUID.randomUUID().toString().replace("-", "");
@@ -99,7 +107,7 @@ public class ChatBridgeService {
                     .setSessionId(sid)
                     .setAgentId(String.valueOf(req.getAgentId()))
                     .setAgentVersion(version.getVersion())
-                    .setUserMessage(req.getMessage())
+                    .setUserMessage(req.getMessage() != null ? req.getMessage() : "")
                     .setTraceId(traceId)
                     .setRequestId(requestId)
                     .setDefinition(toProtoDefinition(version))
@@ -107,7 +115,7 @@ public class ChatBridgeService {
             if (req.getRunId() != null && !req.getRunId().isBlank()) {
                 grpcBuilder.setRunId(req.getRunId());
             }
-            if (req.getResumeFromSeq() != null && req.getResumeFromSeq() > 0) {
+            if (isResume) {
                 grpcBuilder.setResumeFromSeq(req.getResumeFromSeq());
             }
             AgentRequest grpcReq = grpcBuilder.build();
@@ -168,7 +176,7 @@ public class ChatBridgeService {
             done.await(90, TimeUnit.SECONDS);
         } catch (Exception e) {
             log.error("chat_failed", e);
-            completeWithError(emitter, e.getMessage());
+            completeWithError(emitter, "INTERNAL", e.getMessage());
         } finally {
             unlock(lockKey);
         }
@@ -243,13 +251,16 @@ public class ChatBridgeService {
         messageRepo.save(m);
     }
 
-    private boolean tryLock(String key) {
+    /**
+     * @return true 获得锁；false 锁冲突；null Redis 不可用（fail-closed）
+     */
+    private Boolean tryLock(String key) {
         try {
             Boolean ok = redis.opsForValue().setIfAbsent(key, "1", Duration.ofSeconds(lockTtlSeconds));
             return Boolean.TRUE.equals(ok);
         } catch (Exception e) {
-            log.warn("redis_lock_unavailable, skip lock: {}", e.getMessage());
-            return true; // Redis 不可用时降级：不串行化
+            log.error("redis_lock_unavailable fail-closed: {}", e.getMessage());
+            return null;
         }
     }
 
@@ -274,9 +285,15 @@ public class ChatBridgeService {
     }
 
     private void completeWithError(SseEmitter emitter, String msg) {
+        completeWithError(emitter, "INTERNAL", msg);
+    }
+
+    private void completeWithError(SseEmitter emitter, String code, String msg) {
         try {
             emitter.send(SseEmitter.event().name("error").data(
-                    mapper.writeValueAsString(Map.of("code", "INTERNAL", "message", msg))));
+                    mapper.writeValueAsString(Map.of(
+                            "code", code != null ? code : "INTERNAL",
+                            "message", msg != null ? msg : ""))));
         } catch (Exception ignored) {
         }
         emitter.completeWithError(new RuntimeException(msg));

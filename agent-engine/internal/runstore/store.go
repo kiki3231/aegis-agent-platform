@@ -38,6 +38,23 @@ type Event struct {
 	CreatedAt time.Time
 }
 
+// CheckpointKind 安全检查点类型（LLM/工具前后）。
+const (
+	CheckpointPreLLM   = "pre_llm"
+	CheckpointPostLLM  = "post_llm"
+	CheckpointPreTool  = "pre_tool"
+	CheckpointPostTool = "post_tool"
+)
+
+// Checkpoint 安全检查点记录。
+type Checkpoint struct {
+	RunID         string
+	CheckpointSeq int64
+	Kind          string
+	Payload       []byte
+	CreatedAt     time.Time
+}
+
 // CreateParams 创建 run 的入参。
 type CreateParams struct {
 	ID                 string
@@ -61,4 +78,8 @@ type Store interface {
 	UpdateStatus(ctx context.Context, runID string, from, to runstatus.Status, errCode, errMsg string) error
 	AppendEvent(ctx context.Context, e Event) error
 	ListEventsAfter(ctx context.Context, runID string, afterSeq int64) ([]Event, error)
+	// SaveCheckpoint 追加安全检查点（checkpoint_seq 单调递增）。
+	SaveCheckpoint(ctx context.Context, runID, kind string, payload []byte) (Checkpoint, error)
+	// LatestCheckpoint 返回最近检查点；无则 ErrNotFound。
+	LatestCheckpoint(ctx context.Context, runID string) (*Checkpoint, error)
 }

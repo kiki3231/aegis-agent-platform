@@ -10,12 +10,14 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"google.golang.org/grpc"
 
 	"github.com/agent-platform/agent-engine/api/agentpb"
 	agentrt "github.com/agent-platform/agent-engine/internal/agent"
 	"github.com/agent-platform/agent-engine/internal/config"
+	"github.com/agent-platform/agent-engine/internal/lease"
 	"github.com/agent-platform/agent-engine/internal/llm"
 	"github.com/agent-platform/agent-engine/internal/planner"
 	"github.com/agent-platform/agent-engine/internal/runstore"
@@ -42,7 +44,20 @@ func main() {
 		slog.Warn("llm_client", "mode", "mock", "hint", "未配置 LLM_API_KEY，使用 Mock LLM")
 	}
 
-	// ---- 工具结果外置存储：Redis 优先，失败降级内存 ----
+	// ---- run owner lease：Redis 必填，不可用则 fail-closed（拒绝启动无锁执行面）----
+	leaseMgr, err := lease.NewRedisManager(cfg.RedisAddr)
+	if err != nil {
+		slog.Error("lease_manager", "err", err, "hint", "Redis 不可用，拒绝无锁执行")
+		os.Exit(1)
+	}
+	defer leaseMgr.Close()
+	ownerID := cfg.EngineOwnerID
+	if ownerID == "" {
+		ownerID = "engine-" + uuid.NewString()[:8]
+	}
+	slog.Info("lease_manager", "mode", "redis", "addr", cfg.RedisAddr, "ttl", cfg.LeaseTTL, "owner", ownerID)
+
+	// ---- 工具结果外置存储：Redis 优先，失败降级内存（与 lease 分离）----
 	var resultStore planner.ResultStore
 	if rs, err := store.NewRedisResultStore(cfg.RedisAddr); err == nil {
 		resultStore = rs
@@ -117,7 +132,15 @@ func main() {
 		os.Exit(1)
 	}
 	grpcServer := grpc.NewServer()
-	agentpb.RegisterAgentEngineServer(grpcServer, server.NewEngineServer(runner, sessions, confirmHub, runs))
+	agentpb.RegisterAgentEngineServer(grpcServer, server.NewEngineServerWith(server.EngineDeps{
+		Runner:     runner,
+		Sessions:   sessions,
+		ConfirmHub: confirmHub,
+		Runs:       runs,
+		Leases:     leaseMgr,
+		OwnerID:    ownerID,
+		LeaseTTL:   cfg.LeaseTTL,
+	}))
 
 	go func() {
 		sig := make(chan os.Signal, 1)
@@ -127,7 +150,7 @@ func main() {
 		grpcServer.GracefulStop()
 	}()
 
-	slog.Info("engine_start", "grpc", cfg.GRPCAddr)
+	slog.Info("engine_start", "grpc", cfg.GRPCAddr, "owner", ownerID)
 	if err := grpcServer.Serve(lis); err != nil {
 		slog.Error("serve", "err", err)
 		os.Exit(1)

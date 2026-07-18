@@ -3,12 +3,14 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"sync/atomic"
 	"time"
 
 	"github.com/agent-platform/agent-engine/api/agentpb"
 	agentrt "github.com/agent-platform/agent-engine/internal/agent"
+	"github.com/agent-platform/agent-engine/internal/lease"
 	"github.com/agent-platform/agent-engine/internal/llm"
 	"github.com/agent-platform/agent-engine/internal/planner"
 	"github.com/agent-platform/agent-engine/internal/runstatus"
@@ -16,6 +18,8 @@ import (
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/encoding/protojson"
 )
+
+const defaultLeaseTTL = 30 * time.Second
 
 // EngineServer 实现 agentpb.AgentEngineServer
 type EngineServer struct {
@@ -25,16 +29,50 @@ type EngineServer struct {
 	sessions   *agentrt.SessionManager
 	confirmHub *planner.ConfirmHub
 	runs       runstore.Store
+	leases     lease.Manager
+	ownerID    string
+	leaseTTL   time.Duration
+}
+
+// EngineDeps 构造 EngineServer 的依赖。
+type EngineDeps struct {
+	Runner     *agentrt.Runner
+	Sessions   *agentrt.SessionManager
+	ConfirmHub *planner.ConfirmHub
+	Runs       runstore.Store
+	Leases     lease.Manager // 必填；nil 时 Chat fail-closed
+	OwnerID    string
+	LeaseTTL   time.Duration
 }
 
 func NewEngineServer(runner *agentrt.Runner, sessions *agentrt.SessionManager, hub *planner.ConfirmHub, runs runstore.Store) *EngineServer {
-	if runs == nil {
-		runs = runstore.NewMemoryStore()
-	}
-	return &EngineServer{runner: runner, sessions: sessions, confirmHub: hub, runs: runs}
+	return NewEngineServerWith(EngineDeps{
+		Runner: runner, Sessions: sessions, ConfirmHub: hub, Runs: runs,
+	})
 }
 
-// Chat 对话入口：跑 ReAct 循环，事件流式返回。
+func NewEngineServerWith(d EngineDeps) *EngineServer {
+	if d.Runs == nil {
+		d.Runs = runstore.NewMemoryStore()
+	}
+	if d.OwnerID == "" {
+		d.OwnerID = "engine-" + uuid.NewString()[:8]
+	}
+	if d.LeaseTTL <= 0 {
+		d.LeaseTTL = defaultLeaseTTL
+	}
+	return &EngineServer{
+		runner:     d.Runner,
+		sessions:   d.Sessions,
+		confirmHub: d.ConfirmHub,
+		runs:       d.Runs,
+		leases:     d.Leases,
+		ownerID:    d.OwnerID,
+		leaseTTL:   d.LeaseTTL,
+	}
+}
+
+// Chat 对话入口：租约门控 + ReAct + 事件流式返回（支持 Last-Event-ID / resume_from_seq）。
 func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngine_ChatServer) error {
 	sessionID := req.GetSessionId()
 	requestID := req.GetRequestId()
@@ -50,6 +88,13 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 	def := convertDefinition(req.GetDefinition())
 	if def == nil {
 		return s.sendError(stream, sessionID, candidateRunID, 0, "INTERNAL", "缺少 Agent 定义")
+	}
+
+	if s.leases == nil {
+		return s.sendError(stream, sessionID, candidateRunID, 0, "LEASE_UNAVAILABLE", "租约管理器未配置，拒绝无锁执行")
+	}
+	if err := s.leases.Ping(stream.Context()); err != nil {
+		return s.sendError(stream, sessionID, candidateRunID, 0, "LEASE_UNAVAILABLE", "Redis 租约不可用（fail-closed）: "+err.Error())
 	}
 
 	snap, _ := protojson.Marshal(req.GetDefinition())
@@ -77,21 +122,82 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 		"created", created,
 		"resume_from_seq", resumeFrom,
 		"status", run.Status,
+		"owner", s.ownerID,
 	)
 
 	// 相同 request_id 且已终态：从持久化事件续传/重放，不二次执行。
 	if !created && runstatus.Terminal(run.Status) {
 		return s.replayEvents(stream, runID, resumeFrom)
 	}
-	// 相同 request_id 仍在执行中：拒绝并发二次执行。
-	if !created && !runstatus.Terminal(run.Status) && run.Status != runstatus.Pending {
-		return s.sendError(stream, sessionID, runID, 0, "RUN_IN_PROGRESS", "相同 request_id 的 run 仍在执行")
+
+	// 进行中重连：先回放已持久化事件（at-least-once，允许重复）。
+	if !created && resumeFrom > 0 {
+		if err := s.replayEvents(stream, runID, resumeFrom); err != nil {
+			return err
+		}
+		// 刷新 run 状态（回放不改变状态，但 LastEventSeq 可能已更新）
+		if latest, err := s.runs.GetByID(stream.Context(), runID); err == nil {
+			run = latest
+			if runstatus.Terminal(run.Status) {
+				return nil
+			}
+		}
 	}
+
+	leaseHandle, err := s.leases.Acquire(stream.Context(), runID, s.ownerID, s.leaseTTL)
+	if err != nil {
+		code := "RUN_IN_PROGRESS"
+		msg := "相同 request_id 的 run 仍由其他 owner 执行"
+		if errors.Is(err, lease.ErrUnavailable) {
+			code = "LEASE_UNAVAILABLE"
+			msg = "Redis 租约不可用（fail-closed）: " + err.Error()
+		} else if errors.Is(err, lease.ErrNotAcquired) {
+			// 已回放事件后仍无法接管：告知客户端可稍后用 Last-Event-ID 再连
+			if resumeFrom > 0 {
+				return s.sendError(stream, sessionID, runID, run.LastEventSeq, code, msg)
+			}
+			return s.sendError(stream, sessionID, runID, 0, code, msg)
+		}
+		return s.sendError(stream, sessionID, runID, 0, code, msg)
+	}
+	defer func() {
+		_ = s.leases.Release(context.Background(), leaseHandle)
+	}()
+
+	// 续租 goroutine
+	renewCtx, renewCancel := context.WithCancel(context.Background())
+	defer renewCancel()
+	go s.renewLoop(renewCtx, leaseHandle)
 
 	ctx, done := s.sessions.Track(stream.Context(), sessionID)
 	defer done()
 
-	if run.Status == runstatus.Pending {
+	var resumeState *planner.ResumeState
+	if !created && !runstatus.Terminal(run.Status) {
+		from := run.Status
+		if from != runstatus.Recovering && from != runstatus.Pending {
+			if err := s.runs.UpdateStatus(ctx, runID, from, runstatus.Recovering, "", ""); err != nil {
+				slog.Warn("run_status_to_recovering", "err", err)
+			} else {
+				from = runstatus.Recovering
+			}
+		}
+		if cp, err := s.runs.LatestCheckpoint(ctx, runID); err == nil {
+			if rs, decErr := planner.DecodeResumeState(cp.Kind, cp.Payload); decErr == nil {
+				resumeState = rs
+				slog.Info("checkpoint_loaded", "run_id", runID, "kind", cp.Kind, "seq", cp.CheckpointSeq)
+			}
+		}
+		if from == runstatus.Recovering {
+			if err := s.runs.UpdateStatus(ctx, runID, runstatus.Recovering, runstatus.Running, "", ""); err != nil {
+				slog.Warn("run_status_recovering_to_running", "err", err)
+			}
+		} else if from == runstatus.Pending {
+			if err := s.runs.UpdateStatus(ctx, runID, runstatus.Pending, runstatus.Running, "", ""); err != nil {
+				slog.Warn("run_status_pending_to_running", "err", err)
+			}
+		}
+	} else if run.Status == runstatus.Pending {
 		if err := s.runs.UpdateStatus(ctx, runID, runstatus.Pending, runstatus.Running, "", ""); err != nil {
 			slog.Warn("run_status_pending_to_running", "err", err)
 		}
@@ -99,11 +205,25 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 
 	history := convertHistory(req.GetHistory())
 	var seq atomic.Int64
+	seq.Store(run.LastEventSeq) // 从已有序号续编，避免恢复撞号
+
+	checkpointSink := planner.CheckpointSinkFunc(func(c context.Context, kind string, payload []byte) error {
+		if err := s.leases.Assert(c, leaseHandle); err != nil {
+			return err
+		}
+		_, err := s.runs.SaveCheckpoint(c, runID, kind, payload)
+		return err
+	})
 
 	events := make(chan planner.Event, 64)
 	sendDone := make(chan error, 1)
 	go func() {
 		for e := range events {
+			if err := s.leases.Assert(context.Background(), leaseHandle); err != nil {
+				slog.Warn("event_write_fenced", "run_id", runID, "err", err)
+				sendDone <- err
+				return
+			}
 			n := seq.Add(1)
 			status := agentpb.RunStatus_RUNNING
 			rs := runstatus.Running
@@ -146,11 +266,18 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 		}
 	})
 
-	result, runErr := s.runner.Run(ctx, sessionID, "", def, history, req.GetUserMessage(), nil, emitter)
+	extras := &agentrt.RunExtras{
+		Checkpoints:  checkpointSink,
+		Resume:       resumeState,
+		FencingToken: leaseHandle.Token,
+	}
+	result, runErr := s.runner.Run(ctx, sessionID, "", def, history, req.GetUserMessage(), nil, emitter, extras)
 
 	if runErr != nil {
 		code := "INTERNAL"
 		switch {
+		case errors.Is(runErr, lease.ErrFenced):
+			code = "FENCED"
 		case ctx.Err() == context.Canceled:
 			code = "CANCELLED"
 		case ctx.Err() == context.DeadlineExceeded:
@@ -171,10 +298,33 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 
 	close(events)
 	if err := <-sendDone; err != nil {
+		if errors.Is(err, lease.ErrFenced) {
+			return s.sendError(stream, sessionID, runID, seq.Load(), "FENCED", "旧 owner 已被 fencing，停止写入")
+		}
 		return err
 	}
 	slog.Info("chat_end", "session", sessionID, "run_id", runID, "request_id", requestID, "err", runErr)
 	return nil
+}
+
+func (s *EngineServer) renewLoop(ctx context.Context, h lease.Handle) {
+	interval := h.TTL / 3
+	if interval < time.Second {
+		interval = time.Second
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := s.leases.Renew(ctx, h); err != nil {
+				slog.Warn("lease_renew_failed", "run_id", h.RunID, "err", err)
+				return
+			}
+		}
+	}
 }
 
 func (s *EngineServer) replayEvents(stream agentpb.AgentEngine_ChatServer, runID string, resumeFrom int64) error {

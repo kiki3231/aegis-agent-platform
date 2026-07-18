@@ -101,3 +101,36 @@ func TestHashDefinitionStable(t *testing.T) {
 		t.Fatal("expected different hash")
 	}
 }
+
+func TestSaveAndLatestCheckpoint(t *testing.T) {
+	s := NewMemoryStore()
+	ctx := context.Background()
+	r, _, err := s.CreateOrGet(ctx, CreateParams{ID: "run-1", RequestID: "req-1", SessionID: "s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.LatestCheckpoint(ctx, r.ID); err != ErrNotFound {
+		t.Fatalf("want ErrNotFound, got %v", err)
+	}
+	cp1, err := s.SaveCheckpoint(ctx, r.ID, CheckpointPreLLM, []byte(`{"iteration":1}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cp1.CheckpointSeq != 1 {
+		t.Fatalf("seq=%d", cp1.CheckpointSeq)
+	}
+	cp2, err := s.SaveCheckpoint(ctx, r.ID, CheckpointPostLLM, []byte(`{"iteration":1,"done":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cp2.CheckpointSeq != 2 {
+		t.Fatalf("seq=%d", cp2.CheckpointSeq)
+	}
+	latest, err := s.LatestCheckpoint(ctx, r.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if latest.CheckpointSeq != 2 || latest.Kind != CheckpointPostLLM {
+		t.Fatalf("latest=%+v", latest)
+	}
+}

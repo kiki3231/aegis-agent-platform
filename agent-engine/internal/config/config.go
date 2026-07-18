@@ -28,6 +28,9 @@ type Config struct {
 	PostgresDSN string
 	EtcdAddr    string
 
+	EngineOwnerID string        // 本实例 owner 标识（lease）
+	LeaseTTL      time.Duration // run owner 租约 TTL
+
 	AgentTimeout      time.Duration // 单 Agent 全局超时
 	MultiAgentTimeout time.Duration // 多 Agent 全局超时
 	ToolTimeout       time.Duration // 单工具默认超时
@@ -50,6 +53,9 @@ func Load() *Config {
 		RedisAddr:   getEnv("REDIS_ADDR", "localhost:6380"),
 		PostgresDSN: getEnv("POSTGRES_DSN", "postgres://agent:agent123@localhost:5433/agent_platform?sslmode=disable"),
 		EtcdAddr:    getEnv("ETCD_ADDR", "localhost:2379"),
+
+		EngineOwnerID: getEnv("ENGINE_OWNER_ID", ""),
+		LeaseTTL:      getDuration("LEASE_TTL", 30*time.Second),
 
 		AgentTimeout:      getDuration("AGENT_TIMEOUT", 60*time.Second),
 		MultiAgentTimeout: getDuration("MULTI_AGENT_TIMEOUT", 120*time.Second),
