@@ -12,21 +12,22 @@
 
 ## 执行检查点
 
-- 当前阶段：阶段 2——跨实例恢复与流式续传（待开始）
-- 当前状态：阶段 1 已收尾沉淀，等待进入阶段 2
-- 已完成阶段：阶段 0（PR #1）；阶段 1——执行协议与持久化状态机（PR #10）
-- 阶段 1 交付：协议字段；RunStatus；run 持久化表；request_id 幂等建 run；事件追加；发布 definition_hash；见 `docs/reports/stage-1-baseline.md`
-- 阶段 1 延期项：ReAct 显式状态机重构 → 并入阶段 2（与 checkpoint/恢复对齐）
-- 下一步：从最新 `main` 创建 `feat/stage-2-ha-recovery`，实现 Redis owner lease、安全检查点与 SSE Last-Event-ID 续传
-- 最后更新：2026-07-18
+- 当前阶段：阶段 3——工具可靠性与控制面一致性（待开始）
+- 当前状态：阶段 2 代码与自动化验收完成，等待 PR 合并后进入阶段 3
+- 已完成阶段：阶段 0（PR #1）；阶段 1（PR #10）；阶段 2——跨实例恢复与流式续传（分支 `feat/stage-2-ha-recovery`）
+- 阶段 2 交付：Redis lease+fencing（fail-closed）；checkpoint；SSE Last-Event-ID；ReAct 显式步骤；ChatBridge 拆分；readiness/恢复扫描；Compose 双 Engine+Envoy；见 `docs/reports/stage-2-baseline.md`
+- 阶段 2 缺口：kill owner 30s RTO **端到端计时演练未做**（组件单测 + Compose 就绪）
+- 下一步：阶段 2 合入 `main` 后，创建 `feat/stage-3-tool-reliability`，从工具审计落库与工具调用状态机开始
+- 交接：`docs/handoff/CONTINUE-STAGE-3.md`
+- 最后更新：2026-07-19
 
 ## 事实基线
 
-当前仓库约完成目标的 35%–40%：
+当前仓库约完成目标的 45%–50%：
 
-- 已完成：ReAct、工具并发调用、循环检测、上下文压缩、gRPC Streaming、Java SSE、Agent CRUD、etcd HTTP 工具注册。
-- 部分完成：工具审计、危险操作确认、Redis 会话锁、Prometheus。
-- 尚未完成：MCP、RAG、多 Agent、跨实例恢复、OTel、压测、故障演练和安全鉴权。
+- 已完成：自研 ReAct（显式步骤）、工具并发、循环检测、上下文压缩、gRPC Streaming、Java SSE、Agent CRUD、etcd HTTP 工具注册、run 持久化、lease/fencing、checkpoint、SSE 续传、双 Engine Compose。
+- 部分完成：工具审计、危险操作确认、Prometheus；远程工具安全与 Outbox 仍弱。
+- 尚未完成：MCP、RAG、多 Agent Supervisor、OTel 闭环、压测、完整故障演练计时、JWT 鉴权。
 
 关键约束：
 
