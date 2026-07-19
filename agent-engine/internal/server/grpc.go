@@ -270,6 +270,7 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 		Checkpoints:  checkpointSink,
 		Resume:       resumeState,
 		FencingToken: leaseHandle.Token,
+		RunID:        runID,
 	}
 	result, runErr := s.runner.Run(ctx, sessionID, "", def, history, req.GetUserMessage(), nil, emitter, extras)
 

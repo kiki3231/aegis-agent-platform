@@ -48,11 +48,12 @@ func NewRunner(registry *tool.Registry, loop *planner.ReactLoop, defaultModel st
 	}
 }
 
-// RunExtras 阶段 2 恢复相关可选参数。
+// RunExtras 阶段 2/3 恢复与审计相关可选参数。
 type RunExtras struct {
 	Checkpoints  planner.CheckpointSink
 	Resume       *planner.ResumeState
 	FencingToken int64
+	RunID        string // 阶段 3：工具审计关联 agent_runs.id
 }
 
 // Run 执行单 Agent 会话轮次。
@@ -83,6 +84,7 @@ func (r *Runner) Run(ctx context.Context, sessionID, agentName string, def *Defi
 		opts.Checkpoints = extras.Checkpoints
 		opts.Resume = extras.Resume
 		opts.FencingToken = extras.FencingToken
+		opts.RunID = extras.RunID
 	}
 
 	return r.loop.Run(runCtx, opts, tools, history, userMessage, emitter)

@@ -7,7 +7,7 @@ import (
 )
 
 // Registry 工具注册表。
-// 阶段2：内置工具静态注册；阶段4 接入 etcd watch 动态刷新（http/mcp 工具）。
+// 内置工具静态注册；etcd watch 动态刷新 http/mcp 工具（阶段 3：revision/compaction 全量同步）。
 type Registry struct {
 	mu    sync.RWMutex
 	tools map[string]*Tool // name -> tool
