@@ -19,6 +19,7 @@ import (
 // Options ReAct 循环配置
 type Options struct {
 	SessionID      string
+	RunID          string // 阶段 3：工具审计 / 幂等键关联 agent_runs
 	AgentName      string // supervisor 模式下的来源标识，单 Agent 为空
 	Model          string
 	Temperature    float64
@@ -312,7 +313,11 @@ func (r *ReactLoop) executeOne(ctx context.Context, opts Options, call llm.ToolC
 		}
 	}
 
-	res := r.executor.Execute(ctx, opts.SessionID, t, args)
+	res := r.executor.ExecuteCall(ctx, tool.CallMeta{
+		SessionID: opts.SessionID,
+		RunID:     opts.RunID,
+		CallID:    call.ID,
+	}, t, args)
 	errStr := ""
 	if res.Err != nil {
 		errStr = res.Err.Error()

@@ -28,6 +28,7 @@ import (
 	"github.com/agent-platform/agent-engine/internal/tool"
 	"github.com/agent-platform/agent-engine/internal/tool/builtin"
 	"github.com/agent-platform/agent-engine/internal/tool/etcdstore"
+	"github.com/agent-platform/agent-engine/internal/toolinv"
 )
 
 func main() {
@@ -88,19 +89,34 @@ func main() {
 	}
 
 	var runs runstore.Store = runstore.NewMemoryStore()
+	var invStore toolinv.Store = toolinv.NewMemoryStore()
 	if cfg.PostgresDSN != "" {
 		pgCtx, pgCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		if pg, err := runstore.NewPostgresStore(pgCtx, cfg.PostgresDSN); err == nil {
 			runs = pg
+			invStore = toolinv.NewPostgresStoreFromPool(pg.Pool())
 			slog.Info("run_store", "mode", "postgres")
+			slog.Info("toolinv_store", "mode", "postgres")
 			defer pg.Close()
 		} else {
 			slog.Warn("run_store", "mode", "memory", "postgres_err", err)
+			slog.Warn("toolinv_store", "mode", "memory", "hint", "与 run_store 一并降级")
 		}
 		pgCancel()
 	}
 
+	var toolDedup toolinv.Deduper
+	if d, err := toolinv.NewRedisDeduperAddr(cfg.RedisAddr); err == nil {
+		toolDedup = d
+		defer d.Close()
+		slog.Info("tool_dedup", "mode", "redis", "addr", cfg.RedisAddr)
+	} else {
+		slog.Warn("tool_dedup", "mode", "unavailable", "err", err,
+			"hint", "副作用工具将 fail-closed；只读工具仍可审计")
+	}
+
 	executor := tool.NewExecutor(tool.LogAuditor{}, cfg.ToolTimeout)
+	executor.SetTracker(toolinv.NewTracker(invStore, toolDedup))
 	ctxMgr := planner.NewContextManager(cfg.ContextBudget, cfg.TokenBudgetRate, resultStore)
 	confirmHub := planner.NewConfirmHub()
 	loop := planner.NewReactLoop(llmClient, executor, ctxMgr, confirmHub)

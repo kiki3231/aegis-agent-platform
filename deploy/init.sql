@@ -200,15 +200,18 @@ CREATE TABLE IF NOT EXISTS tool_invocations (
     id                VARCHAR(64) PRIMARY KEY,
     run_id            VARCHAR(64) NOT NULL REFERENCES agent_runs(id) ON DELETE CASCADE,
     tool_name         VARCHAR(128) NOT NULL,
+    call_id           VARCHAR(128) NOT NULL DEFAULT '',
     status            VARCHAR(32) NOT NULL DEFAULT 'PREPARED',
     idempotency_key   VARCHAR(256),
     arguments         JSONB NOT NULL DEFAULT '{}',
     result_digest     VARCHAR(256) NOT NULL DEFAULT '',
+    result_body       TEXT NOT NULL DEFAULT '',
     error_message     TEXT NOT NULL DEFAULT '',
     created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at        TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_tool_invocations_run ON tool_invocations(run_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_tool_invocations_status ON tool_invocations(status, updated_at);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_tool_invocations_idem
     ON tool_invocations(idempotency_key) WHERE idempotency_key IS NOT NULL AND idempotency_key <> '';
 

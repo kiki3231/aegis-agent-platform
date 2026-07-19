@@ -34,6 +34,9 @@ func NewPostgresStore(ctx context.Context, dsn string) (*PostgresStore, error) {
 
 func (s *PostgresStore) Close() { s.pool.Close() }
 
+// Pool 暴露连接池，供 toolinv 等模块复用（勿二次 Close）。
+func (s *PostgresStore) Pool() *pgxpool.Pool { return s.pool }
+
 func (s *PostgresStore) CreateOrGet(ctx context.Context, p CreateParams) (*Run, bool, error) {
 	if p.RequestID == "" {
 		return nil, false, fmt.Errorf("request_id is required")
