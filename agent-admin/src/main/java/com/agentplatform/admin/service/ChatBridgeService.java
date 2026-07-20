@@ -8,8 +8,12 @@ import com.agentplatform.admin.service.chat.ChatGrpcClient;
 import com.agentplatform.admin.service.chat.ChatSseRelay;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
 
 /**
  * Chat 编排入口：命令准备 → gRPC 流 → SSE 转发。
@@ -23,18 +27,26 @@ public class ChatBridgeService {
     private final ChatCommandService commandService;
     private final ChatGrpcClient grpcClient;
     private final ChatSseRelay sseRelay;
+    private final ExecutorService chatExecutor;
 
     public ChatBridgeService(ChatCommandService commandService,
                              ChatGrpcClient grpcClient,
-                             ChatSseRelay sseRelay) {
+                             ChatSseRelay sseRelay,
+                             @Qualifier("chatExecutor") ExecutorService chatExecutor) {
         this.commandService = commandService;
         this.grpcClient = grpcClient;
         this.sseRelay = sseRelay;
+        this.chatExecutor = chatExecutor;
     }
 
     public SseEmitter chat(ChatRequest req) {
         SseEmitter emitter = new SseEmitter(120_000L);
-        new Thread(() -> runChat(req, emitter)).start();
+        try {
+            chatExecutor.execute(() -> runChat(req, emitter));
+        } catch (RejectedExecutionException ex) {
+            // 有界队列满：快速拒绝，不另起无界线程
+            sseRelay.completeWithError(emitter, "OVERLOADED", "chat executor saturated");
+        }
         return emitter;
     }
 

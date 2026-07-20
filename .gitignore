@@ -27,6 +27,14 @@ data/etcd/
 application-local.yml
 application-local.yaml
 
+# Dev TLS private keys / generated certs (see deploy/certs/README.md)
+deploy/certs/*.key
+deploy/certs/*.crt
+deploy/certs/*.pem
+deploy/certs/*.csr
+!deploy/certs/README.md
+!deploy/certs/generate-dev-certs.sh
+
 # IDE and OS files
 .idea/
 .vscode/

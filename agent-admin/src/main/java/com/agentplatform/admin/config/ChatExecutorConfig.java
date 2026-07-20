@@ -1,0 +1,40 @@
+package com.agentplatform.admin.config;
+
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * Chat SSE 使用有界线程池，过载时拒绝新任务，避免无限 new Thread。
+ */
+@Configuration
+public class ChatExecutorConfig {
+
+    @Bean(destroyMethod = "shutdown")
+    public ExecutorService chatExecutor(
+            @Value("${agent.chat.executor-core-size:4}") int core,
+            @Value("${agent.chat.executor-max-size:32}") int max,
+            @Value("${agent.chat.executor-queue-size:64}") int queueSize) {
+        AtomicInteger seq = new AtomicInteger();
+        ThreadFactory tf = r -> {
+            Thread t = new Thread(r, "chat-sse-" + seq.incrementAndGet());
+            t.setDaemon(true);
+            return t;
+        };
+        return new ThreadPoolExecutor(
+                Math.max(1, core),
+                Math.max(core, max),
+                60L, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(Math.max(1, queueSize)),
+                tf,
+                new ThreadPoolExecutor.AbortPolicy());
+    }
+}

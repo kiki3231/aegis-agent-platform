@@ -1,0 +1,54 @@
+package com.agentplatform.admin.security;
+
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
+import org.springframework.security.config.Customizer;
+import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
+import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+
+@Configuration
+@EnableWebSecurity
+@EnableMethodSecurity
+public class SecurityConfig {
+
+    @Bean
+    PasswordEncoder passwordEncoder() {
+        return new BCryptPasswordEncoder();
+    }
+
+    @Bean
+    SecurityFilterChain securityFilterChain(HttpSecurity http, JwtAuthenticationFilter jwtFilter) throws Exception {
+        http
+                .csrf(csrf -> csrf.disable())
+                .cors(Customizer.withDefaults())
+                .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .authorizeHttpRequests(auth -> auth
+                        .requestMatchers("/", "/debug.html", "/favicon.ico", "/static/**").permitAll()
+                        .requestMatchers("/actuator/health", "/actuator/info", "/actuator/prometheus").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/auth/token").permitAll()
+                        // VIEWER：只读；DEVELOPER：变更；ADMIN：发布（方法级再收紧）
+                        .requestMatchers(HttpMethod.GET, "/api/v1/agents/**", "/api/v1/tools/**")
+                        .hasAnyRole("VIEWER", "DEVELOPER", "ADMIN")
+                        .requestMatchers(HttpMethod.POST, "/api/v1/chat")
+                        .hasAnyRole("DEVELOPER", "ADMIN")
+                        .requestMatchers(HttpMethod.POST, "/api/v1/agents", "/api/v1/tools")
+                        .hasAnyRole("DEVELOPER", "ADMIN")
+                        .requestMatchers(HttpMethod.PUT, "/api/v1/agents/**")
+                        .hasAnyRole("DEVELOPER", "ADMIN")
+                        .requestMatchers(HttpMethod.POST, "/api/v1/agents/*/publish")
+                        .hasRole("ADMIN")
+                        .anyRequest().authenticated()
+                )
+                .httpBasic(basic -> basic.disable())
+                .formLogin(form -> form.disable())
+                .addFilterBefore(jwtFilter, UsernamePasswordAuthenticationFilter.class);
+        return http.build();
+    }
+}

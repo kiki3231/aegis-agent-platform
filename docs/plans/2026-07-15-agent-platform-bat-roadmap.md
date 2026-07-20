@@ -12,15 +12,20 @@
 
 ## 执行检查点
 
-- 当前阶段：阶段 4——安全、过载保护与可观测性（待开始）
-- 当前状态：阶段 3 代码与自动化验收完成，等待 PR 合并后进入阶段 4
-- 已完成阶段：阶段 0（PR #1）；阶段 1（PR #10）；阶段 2（PR #13）；阶段 3——工具可靠性与控制面一致性（分支 `feat/stage-3-tool-reliability`）
-- 阶段 3 交付：`tool_invocations` 审计；PREPARED…UNKNOWN；幂等键+Redis/PG 去重；Outbox→etcd；etcd watch revision/compaction；`httpsafe` SSRF；见 `docs/reports/stage-3-baseline.md`
-- 阶段 3 缺口：真实 etcd compact / Outbox 故障注入端到端演练未做；Schema 为基础子集
-- 阶段 2 缺口（仍未宣称）：kill owner 30s RTO **端到端计时未做**；无 500 并发实测
-- 下一步：阶段 3 合入 `main` 后，创建 `feat/stage-4-security-observability`，从 JWT/RBAC 与 LLM 退避熔断开始
+- 当前阶段：阶段 4——安全、过载保护与可观测性（进行中）
+- 当前状态：阶段 4 **第一批 + 第二批**已提交到 `feat/stage-4-security-observability`（待推送/PR；**未宣称整阶段完成**）
+- 已完成阶段：阶段 0（PR #1）；阶段 1（PR #10）；阶段 2（PR #13）；阶段 3（PR #14 squash 合入 main）
+- 阶段 4 第一批交付：JWT+RBAC（ADMIN/DEVELOPER/VIEWER）；gRPC TLS 可选 + `deploy/certs` 可测证书方案；Secret 仅存 `env:` 引用；LLM 429/5xx 退避与熔断骨架
+- 阶段 4 第二批交付：
+  - 四级限流（global/user/agent/model；Redis 固定窗口；不可用 fail-closed；user 维暂用 session_id）
+  - 有界事件队列（`drop_tokens` / `fail_fast`）+ Admin 有界 Chat 线程池（禁无限 `new Thread`）
+  - OTel span 骨架（`agent.run` / `llm.call` / `tool.call` / `rag.search` 占位；默认 noop，无 Collector 闭环）
+  - Prometheus 业务计数器 + `deploy/grafana/aegis-agent-engine.json` 手动导入骨架
+- 阶段 4 仍未做 / 不宣称：OTel Collector→Tempo 闭环；Grafana「一次调用定位」端到端；Envoy TLS 终结；生产 CA/轮换；`stage-4-baseline.md`；30s RTO / 500 并发实测
+- 阶段 2/3 缺口（仍未宣称）：kill owner 30s RTO 端到端计时未做；无 500 并发实测
+- 下一步：推送分支并开 PR，或补强观测闭环后再合并
 - 交接：`docs/handoff/CONTINUE-STAGE-4.md`
-- 最后更新：2026-07-20
+- 最后更新：2026-07-21（阶段 4 第一批+第二批已提交）
 
 ## 事实基线
 

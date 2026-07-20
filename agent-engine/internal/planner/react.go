@@ -12,8 +12,11 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/agent-platform/agent-engine/internal/llm"
+	"github.com/agent-platform/agent-engine/internal/metrics"
+	"github.com/agent-platform/agent-engine/internal/otelx"
 	"github.com/agent-platform/agent-engine/internal/runstore"
 	"github.com/agent-platform/agent-engine/internal/tool"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 // Options ReAct 循环配置
@@ -157,15 +160,22 @@ func (r *ReactLoop) Run(ctx context.Context, opts Options, tools []*tool.Tool, h
 			onChunk := func(c llm.StreamChunk) {
 				_ = EmitJSON(ctx, emitter, opts.SessionID, EventToken, opts.AgentName, map[string]string{"content": c.ContentDelta})
 			}
-			resp, err := r.llmClient.Chat(ctx, llm.Request{
+			llmCtx, llmSpan := otelx.Start(ctx, otelx.SpanLLMCall,
+				attribute.String("llm.model", opts.Model),
+				attribute.Int("llm.iteration", iter),
+			)
+			resp, err := r.llmClient.Chat(llmCtx, llm.Request{
 				Model:       opts.Model,
 				Messages:    msgs,
 				Tools:       effectiveSchemas,
 				Temperature: opts.Temperature,
 			}, onChunk)
+			otelx.End(llmSpan, err)
 			if err != nil {
+				metrics.LLMCalls.WithLabelValues("error").Inc()
 				return nil, fmt.Errorf("LLM 调用失败(第%d轮): %w", iter, err)
 			}
+			metrics.LLMCalls.WithLabelValues("ok").Inc()
 			totalUsage.PromptTokens += resp.Usage.PromptTokens
 			totalUsage.CompletionTokens += resp.Usage.CompletionTokens
 			totalUsage.TotalTokens += resp.Usage.TotalTokens
@@ -241,16 +251,23 @@ func (r *ReactLoop) Run(ctx context.Context, opts Options, tools []*tool.Tool, h
 			step = StepCallLLM
 
 		case StepConverge:
-			resp, err := r.llmClient.Chat(ctx, llm.Request{
+			llmCtx, llmSpan := otelx.Start(ctx, otelx.SpanLLMCall,
+				attribute.String("llm.model", opts.Model),
+				attribute.String("llm.phase", "converge"),
+			)
+			resp, err := r.llmClient.Chat(llmCtx, llm.Request{
 				Model:       opts.Model,
 				Messages:    append(msgs, convergeMessage()),
 				Temperature: opts.Temperature,
 			}, func(c llm.StreamChunk) {
 				_ = EmitJSON(ctx, emitter, opts.SessionID, EventToken, opts.AgentName, map[string]string{"content": c.ContentDelta})
 			})
+			otelx.End(llmSpan, err)
 			if err != nil {
+				metrics.LLMCalls.WithLabelValues("error").Inc()
 				return nil, fmt.Errorf("收敛调用失败: %w", err)
 			}
+			metrics.LLMCalls.WithLabelValues("ok").Inc()
 			totalUsage.TotalTokens += resp.Usage.TotalTokens
 			finalAnswer = resp.Content
 			iter = maxIter
@@ -313,11 +330,22 @@ func (r *ReactLoop) executeOne(ctx context.Context, opts Options, call llm.ToolC
 		}
 	}
 
-	res := r.executor.ExecuteCall(ctx, tool.CallMeta{
+	// span 不含工具参数原文（避免密钥进入 trace）
+	toolCtx, toolSpan := otelx.Start(ctx, otelx.SpanToolCall,
+		attribute.String("tool.name", call.Function.Name),
+		attribute.String("tool.call_id", call.ID),
+	)
+	res := r.executor.ExecuteCall(toolCtx, tool.CallMeta{
 		SessionID: opts.SessionID,
 		RunID:     opts.RunID,
 		CallID:    call.ID,
 	}, t, args)
+	otelx.End(toolSpan, res.Err)
+	if res.Err != nil {
+		metrics.ToolCalls.WithLabelValues("error").Inc()
+	} else {
+		metrics.ToolCalls.WithLabelValues("ok").Inc()
+	}
 	errStr := ""
 	if res.Err != nil {
 		errStr = res.Err.Error()

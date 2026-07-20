@@ -11,6 +11,12 @@ type Config struct {
 	GRPCAddr    string // gRPC 监听地址
 	MetricsAddr string // Prometheus /metrics 监听地址
 
+	// 内部 gRPC TLS（可选）。证书路径仅为引用，PEM 不入库。默认关闭（本地明文联调）。
+	GRPCTLSEnabled      bool
+	GRPCTLSCertFile     string
+	GRPCTLSKeyFile      string
+	GRPCTLSClientCAFile string
+
 	// ===================================================================
 	// TODO(用户手动填写): LLM 接入配置
 	// 需要一个 OpenAI 兼容、支持 function calling 的模型服务，例如：
@@ -39,12 +45,29 @@ type Config struct {
 	MaxIterations   int     // ReAct 循环默认上限
 	ContextBudget   int     // 上下文 token 预算
 	TokenBudgetRate float64 // 触发压缩的预算占比
+
+	// 四级限流（全局/用户/Agent/模型）；关闭时 Nop。Redis 不可用且启用时 fail-closed。
+	RateLimitEnabled bool
+	RateLimitGlobal  int
+	RateLimitUser    int
+	RateLimitAgent   int
+	RateLimitModel   int
+	RateLimitWindow  time.Duration
+
+	// 有界事件队列
+	EventQueueSize   int
+	EventQueuePolicy string // drop_tokens | fail_fast
 }
 
 func Load() *Config {
 	return &Config{
 		GRPCAddr:    getEnv("GRPC_ADDR", ":50051"),
 		MetricsAddr: getEnv("METRICS_ADDR", ":9091"),
+
+		GRPCTLSEnabled:      getEnv("GRPC_TLS_ENABLED", "false") == "true",
+		GRPCTLSCertFile:     getEnv("GRPC_TLS_CERT_FILE", ""),
+		GRPCTLSKeyFile:      getEnv("GRPC_TLS_KEY_FILE", ""),
+		GRPCTLSClientCAFile: getEnv("GRPC_TLS_CLIENT_CA_FILE", ""),
 
 		LLMBaseURL: getEnv("LLM_BASE_URL", ""), // TODO(用户手动填写): 见上方说明
 		LLMAPIKey:  getEnv("LLM_API_KEY", ""),  // TODO(用户手动填写): 见上方说明
@@ -65,6 +88,16 @@ func Load() *Config {
 		MaxIterations:   getInt("MAX_ITERATIONS", 10),
 		ContextBudget:   getInt("CONTEXT_BUDGET", 24000),
 		TokenBudgetRate: 0.7,
+
+		RateLimitEnabled: getEnv("RATE_LIMIT_ENABLED", "true") == "true",
+		RateLimitGlobal:  getInt("RATE_LIMIT_GLOBAL", 100),
+		RateLimitUser:    getInt("RATE_LIMIT_USER", 20),
+		RateLimitAgent:   getInt("RATE_LIMIT_AGENT", 40),
+		RateLimitModel:   getInt("RATE_LIMIT_MODEL", 30),
+		RateLimitWindow:  getDuration("RATE_LIMIT_WINDOW", time.Minute),
+
+		EventQueueSize:   getInt("EVENT_QUEUE_SIZE", 64),
+		EventQueuePolicy: getEnv("EVENT_QUEUE_POLICY", "drop_tokens"),
 	}
 }
 

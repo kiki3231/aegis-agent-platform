@@ -12,6 +12,8 @@ public class RegisterToolRequest {
     private Boolean requiresConfirmation;
     private String idempotencyKey;
     private Boolean readOnly;
+    /** 密钥引用，如 env:TOOL_HTTP_TOKEN；禁止明文 */
+    private String authSecretRef;
 
     public String getName() { return name; }
     public void setName(String name) { this.name = name; }
@@ -31,4 +33,6 @@ public class RegisterToolRequest {
     public void setIdempotencyKey(String idempotencyKey) { this.idempotencyKey = idempotencyKey; }
     public Boolean getReadOnly() { return readOnly; }
     public void setReadOnly(Boolean readOnly) { this.readOnly = readOnly; }
+    public String getAuthSecretRef() { return authSecretRef; }
+    public void setAuthSecretRef(String authSecretRef) { this.authSecretRef = authSecretRef; }
 }

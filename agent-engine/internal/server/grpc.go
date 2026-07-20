@@ -5,17 +5,23 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/agent-platform/agent-engine/api/agentpb"
 	agentrt "github.com/agent-platform/agent-engine/internal/agent"
+	"github.com/agent-platform/agent-engine/internal/eventq"
 	"github.com/agent-platform/agent-engine/internal/lease"
 	"github.com/agent-platform/agent-engine/internal/llm"
+	"github.com/agent-platform/agent-engine/internal/metrics"
+	"github.com/agent-platform/agent-engine/internal/otelx"
 	"github.com/agent-platform/agent-engine/internal/planner"
+	"github.com/agent-platform/agent-engine/internal/ratelimit"
 	"github.com/agent-platform/agent-engine/internal/runstatus"
 	"github.com/agent-platform/agent-engine/internal/runstore"
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel/attribute"
 	"google.golang.org/protobuf/encoding/protojson"
 )
 
@@ -25,24 +31,30 @@ const defaultLeaseTTL = 30 * time.Second
 type EngineServer struct {
 	agentpb.UnimplementedAgentEngineServer
 
-	runner     *agentrt.Runner
-	sessions   *agentrt.SessionManager
-	confirmHub *planner.ConfirmHub
-	runs       runstore.Store
-	leases     lease.Manager
-	ownerID    string
-	leaseTTL   time.Duration
+	runner      *agentrt.Runner
+	sessions    *agentrt.SessionManager
+	confirmHub  *planner.ConfirmHub
+	runs        runstore.Store
+	leases      lease.Manager
+	limiter     ratelimit.Limiter
+	ownerID     string
+	leaseTTL    time.Duration
+	queueSize   int
+	queuePolicy eventq.Policy
 }
 
 // EngineDeps 构造 EngineServer 的依赖。
 type EngineDeps struct {
-	Runner     *agentrt.Runner
-	Sessions   *agentrt.SessionManager
-	ConfirmHub *planner.ConfirmHub
-	Runs       runstore.Store
-	Leases     lease.Manager // 必填；nil 时 Chat fail-closed
-	OwnerID    string
-	LeaseTTL   time.Duration
+	Runner      *agentrt.Runner
+	Sessions    *agentrt.SessionManager
+	ConfirmHub  *planner.ConfirmHub
+	Runs        runstore.Store
+	Leases      lease.Manager // 必填；nil 时 Chat fail-closed
+	Limiter     ratelimit.Limiter
+	OwnerID     string
+	LeaseTTL    time.Duration
+	QueueSize   int
+	QueuePolicy eventq.Policy
 }
 
 func NewEngineServer(runner *agentrt.Runner, sessions *agentrt.SessionManager, hub *planner.ConfirmHub, runs runstore.Store) *EngineServer {
@@ -61,14 +73,26 @@ func NewEngineServerWith(d EngineDeps) *EngineServer {
 	if d.LeaseTTL <= 0 {
 		d.LeaseTTL = defaultLeaseTTL
 	}
+	if d.Limiter == nil {
+		d.Limiter = ratelimit.NopLimiter{}
+	}
+	if d.QueueSize < 1 {
+		d.QueueSize = 64
+	}
+	if d.QueuePolicy == "" {
+		d.QueuePolicy = eventq.PolicyDropTokens
+	}
 	return &EngineServer{
-		runner:     d.Runner,
-		sessions:   d.Sessions,
-		confirmHub: d.ConfirmHub,
-		runs:       d.Runs,
-		leases:     d.Leases,
-		ownerID:    d.OwnerID,
-		leaseTTL:   d.LeaseTTL,
+		runner:      d.Runner,
+		sessions:    d.Sessions,
+		confirmHub:  d.ConfirmHub,
+		runs:        d.Runs,
+		leases:      d.Leases,
+		limiter:     d.Limiter,
+		ownerID:     d.OwnerID,
+		leaseTTL:    d.LeaseTTL,
+		queueSize:   d.QueueSize,
+		queuePolicy: d.QueuePolicy,
 	}
 }
 
@@ -88,6 +112,29 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 	def := convertDefinition(req.GetDefinition())
 	if def == nil {
 		return s.sendError(stream, sessionID, candidateRunID, 0, "INTERNAL", "缺少 Agent 定义")
+	}
+
+	// 四级限流：过载快速拒绝，不启动执行路径。
+	model := def.Model
+	rlKey := ratelimit.Key{
+		User:  sessionID, // 协议暂无独立 user_id，以 session 作为用户维
+		Agent: req.GetAgentId(),
+		Model: model,
+	}
+	if err := s.limiter.Allow(stream.Context(), rlKey); err != nil {
+		dim := "unknown"
+		if errors.Is(err, ratelimit.ErrLimited) {
+			if i := strings.LastIndex(err.Error(), ": "); i >= 0 {
+				dim = strings.TrimSpace(err.Error()[i+2:])
+			}
+			metrics.RateLimitRejected.WithLabelValues(dim).Inc()
+			return s.sendError(stream, sessionID, candidateRunID, 0, "RATE_LIMITED", err.Error())
+		}
+		if errors.Is(err, ratelimit.ErrUnavailable) {
+			metrics.RateLimitRejected.WithLabelValues("unavailable").Inc()
+			return s.sendError(stream, sessionID, candidateRunID, 0, "RATE_LIMIT_UNAVAILABLE", "限流后端不可用（fail-closed）: "+err.Error())
+		}
+		return s.sendError(stream, sessionID, candidateRunID, 0, "RATE_LIMITED", err.Error())
 	}
 
 	if s.leases == nil {
@@ -215,10 +262,10 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 		return err
 	})
 
-	events := make(chan planner.Event, 64)
+	events := eventq.New(s.queueSize, s.queuePolicy)
 	sendDone := make(chan error, 1)
 	go func() {
-		for e := range events {
+		for e := range events.C() {
 			if err := s.leases.Assert(context.Background(), leaseHandle); err != nil {
 				slog.Warn("event_write_fenced", "run_id", runID, "err", err)
 				sendDone <- err
@@ -254,17 +301,16 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 				return
 			}
 		}
+		if n := events.Dropped(); n > 0 {
+			metrics.EventQueueDropped.Add(float64(n))
+		}
+		if n := events.Rejected(); n > 0 {
+			metrics.EventQueueRejected.Add(float64(n))
+		}
 		sendDone <- nil
 	}()
 
-	emitter := planner.EmitterFunc(func(ctx context.Context, e planner.Event) error {
-		select {
-		case events <- e:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	})
+	emitter := events.Emitter()
 
 	extras := &agentrt.RunExtras{
 		Checkpoints:  checkpointSink,
@@ -272,20 +318,35 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 		FencingToken: leaseHandle.Token,
 		RunID:        runID,
 	}
-	result, runErr := s.runner.Run(ctx, sessionID, "", def, history, req.GetUserMessage(), nil, emitter, extras)
+
+	runCtx, span := otelx.Start(ctx, otelx.SpanAgentRun,
+		attribute.String("run.id", runID),
+		attribute.String("session.id", sessionID),
+		attribute.String("agent.id", req.GetAgentId()),
+		attribute.String("llm.model", model),
+	)
+	result, runErr := s.runner.Run(runCtx, sessionID, "", def, history, req.GetUserMessage(), nil, emitter, extras)
+	otelx.End(span, runErr)
+	if runErr != nil {
+		metrics.AgentRuns.WithLabelValues("error").Inc()
+	} else {
+		metrics.AgentRuns.WithLabelValues("ok").Inc()
+	}
 
 	if runErr != nil {
 		code := "INTERNAL"
 		switch {
 		case errors.Is(runErr, lease.ErrFenced):
 			code = "FENCED"
+		case errors.Is(runErr, eventq.ErrSlowConsumer):
+			code = "SLOW_CONSUMER"
 		case ctx.Err() == context.Canceled:
 			code = "CANCELLED"
 		case ctx.Err() == context.DeadlineExceeded:
 			code = "TIMEOUT"
 		}
 		payload, _ := json.Marshal(map[string]string{"code": code, "message": runErr.Error()})
-		events <- planner.Event{SessionID: sessionID, Type: planner.EventError, Data: payload, TimestampMs: time.Now().UnixMilli()}
+		_ = events.TrySend(context.Background(), planner.Event{SessionID: sessionID, Type: planner.EventError, Data: payload, TimestampMs: time.Now().UnixMilli()})
 	} else {
 		payload, _ := json.Marshal(map[string]any{
 			"final_answer": result.Answer,
@@ -294,17 +355,18 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 			"run_id":       runID,
 			"request_id":   requestID,
 		})
-		events <- planner.Event{SessionID: sessionID, Type: planner.EventDone, Data: payload, TimestampMs: time.Now().UnixMilli()}
+		_ = events.TrySend(context.Background(), planner.Event{SessionID: sessionID, Type: planner.EventDone, Data: payload, TimestampMs: time.Now().UnixMilli()})
 	}
 
-	close(events)
+	events.Close()
 	if err := <-sendDone; err != nil {
 		if errors.Is(err, lease.ErrFenced) {
 			return s.sendError(stream, sessionID, runID, seq.Load(), "FENCED", "旧 owner 已被 fencing，停止写入")
 		}
 		return err
 	}
-	slog.Info("chat_end", "session", sessionID, "run_id", runID, "request_id", requestID, "err", runErr)
+	slog.Info("chat_end", "session", sessionID, "run_id", runID, "request_id", requestID,
+		"queue_dropped", events.Dropped(), "queue_rejected", events.Rejected(), "err", runErr)
 	return nil
 }
 

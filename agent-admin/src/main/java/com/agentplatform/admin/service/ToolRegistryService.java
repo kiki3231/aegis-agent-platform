@@ -3,6 +3,7 @@ package com.agentplatform.admin.service;
 import com.agentplatform.admin.dto.RegisterToolRequest;
 import com.agentplatform.admin.entity.ToolEntity;
 import com.agentplatform.admin.repository.ToolRepository;
+import com.agentplatform.admin.security.SecretRefs;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -61,6 +62,16 @@ public class ToolRegistryService {
         t.setRequiresConfirmation(Boolean.TRUE.equals(req.getRequiresConfirmation()));
         t.setIdempotencyKey(req.getIdempotencyKey());
         t.setReadOnly(req.getReadOnly() == null || req.getReadOnly());
+        try {
+            SecretRefs.validateOrThrow(req.getAuthSecretRef());
+        } catch (IllegalArgumentException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+        }
+        if (SecretRefs.looksLikePlainSecret(req.getAuthSecretRef())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "禁止将明文密钥写入 authSecretRef");
+        }
+        t.setAuthSecretRef(req.getAuthSecretRef() == null || req.getAuthSecretRef().isBlank()
+                ? null : req.getAuthSecretRef().trim());
         toolRepo.save(t);
 
         try {
@@ -90,6 +101,8 @@ public class ToolRegistryService {
         payload.put("requires_confirmation", t.getRequiresConfirmation());
         payload.put("idempotency_key", t.getIdempotencyKey());
         payload.put("read_only", t.getReadOnly());
+        // 仅同步引用字符串，永不写入解析后的明文
+        payload.put("auth_secret_ref", t.getAuthSecretRef());
         return mapper.writeValueAsString(payload);
     }
 }

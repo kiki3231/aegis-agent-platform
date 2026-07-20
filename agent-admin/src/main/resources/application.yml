@@ -33,9 +33,29 @@ agent:
   engine:
     # 单 Engine 本地：localhost:50051；Compose 双 Engine LB：localhost:50050
     grpc-target: ${AGENT_ENGINE_GRPC_TARGET:localhost:50051}
+    tls:
+      # 默认明文；启用前先按 deploy/certs/README.md 生成开发证书
+      enabled: ${GRPC_TLS_ENABLED:false}
+      trust-cert-path: ${GRPC_TLS_TRUST_CERT_PATH:}
   etcd:
     endpoints: ${ETCD_ENDPOINTS:http://localhost:2379}
   outbox:
     poll-interval-ms: ${OUTBOX_POLL_INTERVAL_MS:2000}
   chat:
     session-lock-ttl-seconds: ${SESSION_LOCK_TTL_SECONDS:120}
+    # 有界 SSE 执行池：满则 OVERLOADED，禁止无限 new Thread
+    executor-core-size: ${CHAT_EXECUTOR_CORE:4}
+    executor-max-size: ${CHAT_EXECUTOR_MAX:32}
+    executor-queue-size: ${CHAT_EXECUTOR_QUEUE:64}
+  security:
+    jwt:
+      # 本地默认值仅供开发；生产必须通过 JWT_SECRET 注入长随机串
+      secret: ${JWT_SECRET:dev-only-change-me-use-at-least-32-chars!!}
+      issuer: ${JWT_ISSUER:aegis-agent-platform}
+      ttl: ${JWT_TTL:8h}
+    # 演示换票；生产应设为 false 并改接 IdP
+    dev-login-enabled: ${JWT_DEV_LOGIN_ENABLED:true}
+    dev-users:
+      admin-password: ${DEV_ADMIN_PASSWORD:admin}
+      developer-password: ${DEV_DEVELOPER_PASSWORD:developer}
+      viewer-password: ${DEV_VIEWER_PASSWORD:viewer}
