@@ -41,6 +41,10 @@ public class ToolEntity {
     @Column(name = "read_only", nullable = false)
     private Boolean readOnly = true;
 
+    /** 密钥引用（如 env:TOOL_HTTP_TOKEN），禁止存明文 */
+    @Column(name = "auth_secret_ref", length = 256)
+    private String authSecretRef;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt = Instant.now();
 
@@ -64,6 +68,8 @@ public class ToolEntity {
     public void setIdempotencyKey(String idempotencyKey) { this.idempotencyKey = idempotencyKey; }
     public Boolean getReadOnly() { return readOnly; }
     public void setReadOnly(Boolean readOnly) { this.readOnly = readOnly; }
+    public String getAuthSecretRef() { return authSecretRef; }
+    public void setAuthSecretRef(String authSecretRef) { this.authSecretRef = authSecretRef; }
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }
 }

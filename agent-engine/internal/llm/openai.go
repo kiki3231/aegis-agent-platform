@@ -123,7 +123,8 @@ func (c *openaiClient) Chat(ctx context.Context, req Request, onChunk func(Strea
 
 	if resp.StatusCode != http.StatusOK {
 		data, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("llm status %d: %s", resp.StatusCode, string(data))
+		// 不把 Authorization / API Key 写入错误；仅状态码与截断响应体。
+		return nil, &HTTPStatusError{StatusCode: resp.StatusCode, Body: string(data)}
 	}
 
 	if stream {

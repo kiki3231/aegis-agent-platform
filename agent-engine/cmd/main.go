@@ -17,10 +17,14 @@ import (
 	"github.com/agent-platform/agent-engine/api/agentpb"
 	agentrt "github.com/agent-platform/agent-engine/internal/agent"
 	"github.com/agent-platform/agent-engine/internal/config"
+	"github.com/agent-platform/agent-engine/internal/eventq"
+	"github.com/agent-platform/agent-engine/internal/grpctls"
 	"github.com/agent-platform/agent-engine/internal/health"
 	"github.com/agent-platform/agent-engine/internal/lease"
 	"github.com/agent-platform/agent-engine/internal/llm"
+	_ "github.com/agent-platform/agent-engine/internal/metrics" // register prometheus collectors
 	"github.com/agent-platform/agent-engine/internal/planner"
+	"github.com/agent-platform/agent-engine/internal/ratelimit"
 	"github.com/agent-platform/agent-engine/internal/recovery"
 	"github.com/agent-platform/agent-engine/internal/runstore"
 	"github.com/agent-platform/agent-engine/internal/server"
@@ -37,8 +41,9 @@ func main() {
 
 	var llmClient llm.Client
 	if cfg.LLMAPIKey != "" && cfg.LLMBaseURL != "" {
-		llmClient = llm.NewOpenAIClient(cfg.LLMBaseURL, cfg.LLMAPIKey)
-		slog.Info("llm_client", "mode", "openai-compatible", "base_url", cfg.LLMBaseURL, "model", cfg.LLMModel)
+		llmClient = llm.WithResilience(llm.NewOpenAIClient(cfg.LLMBaseURL, cfg.LLMAPIKey), llm.DefaultResilienceConfig())
+		slog.Info("llm_client", "mode", "openai-compatible", "base_url", cfg.LLMBaseURL, "model", cfg.LLMModel,
+			"resilience", "backoff+circuit")
 	} else {
 		llmClient = llm.NewMockClient()
 		slog.Warn("llm_client", "mode", "mock", "hint", "未配置 LLM_API_KEY，使用 Mock LLM")
@@ -55,6 +60,29 @@ func main() {
 		ownerID = "engine-" + uuid.NewString()[:8]
 	}
 	slog.Info("lease_manager", "mode", "redis", "addr", cfg.RedisAddr, "ttl", cfg.LeaseTTL, "owner", ownerID)
+
+	var limiter ratelimit.Limiter = ratelimit.NopLimiter{}
+	if cfg.RateLimitEnabled {
+		rlCfg := ratelimit.Config{
+			Global: cfg.RateLimitGlobal,
+			User:   cfg.RateLimitUser,
+			Agent:  cfg.RateLimitAgent,
+			Model:  cfg.RateLimitModel,
+			Window: cfg.RateLimitWindow,
+		}
+		rl, rlErr := ratelimit.NewRedisLimiter(cfg.RedisAddr, rlCfg)
+		if rlErr != nil {
+			slog.Error("rate_limiter", "err", rlErr, "hint", "限流启用且 Redis 不可用，fail-closed 退出")
+			os.Exit(1)
+		}
+		defer rl.Close()
+		limiter = rl
+		slog.Info("rate_limiter", "mode", "redis",
+			"global", rlCfg.Global, "user", rlCfg.User, "agent", rlCfg.Agent, "model", rlCfg.Model,
+			"window", rlCfg.Window.String())
+	} else {
+		slog.Warn("rate_limiter", "mode", "disabled")
+	}
 
 	var resultStore planner.ResultStore
 	if rs, err := store.NewRedisResultStore(cfg.RedisAddr); err == nil {
@@ -147,15 +175,33 @@ func main() {
 		slog.Error("listen", "addr", cfg.GRPCAddr, "err", err)
 		os.Exit(1)
 	}
-	grpcServer := grpc.NewServer()
+	tlsOpt, err := grpctls.ServerCredentials(grpctls.Config{
+		Enabled:      cfg.GRPCTLSEnabled,
+		CertFile:     cfg.GRPCTLSCertFile,
+		KeyFile:      cfg.GRPCTLSKeyFile,
+		ClientCAFile: cfg.GRPCTLSClientCAFile,
+	})
+	if err != nil {
+		slog.Error("grpc_tls", "err", err)
+		os.Exit(1)
+	}
+	if cfg.GRPCTLSEnabled {
+		slog.Info("grpc_tls", "enabled", true, "cert", cfg.GRPCTLSCertFile)
+	} else {
+		slog.Info("grpc_tls", "enabled", false, "hint", "set GRPC_TLS_ENABLED=true and cert paths; see deploy/certs/README.md")
+	}
+	grpcServer := grpc.NewServer(tlsOpt)
 	agentpb.RegisterAgentEngineServer(grpcServer, server.NewEngineServerWith(server.EngineDeps{
-		Runner:     runner,
-		Sessions:   sessions,
-		ConfirmHub: confirmHub,
-		Runs:       runs,
-		Leases:     leaseMgr,
-		OwnerID:    ownerID,
-		LeaseTTL:   cfg.LeaseTTL,
+		Runner:      runner,
+		Sessions:    sessions,
+		ConfirmHub:  confirmHub,
+		Runs:        runs,
+		Leases:      leaseMgr,
+		Limiter:     limiter,
+		OwnerID:     ownerID,
+		LeaseTTL:    cfg.LeaseTTL,
+		QueueSize:   cfg.EventQueueSize,
+		QueuePolicy: eventq.Policy(cfg.EventQueuePolicy),
 	}))
 
 	go func() {
