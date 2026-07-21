@@ -5,8 +5,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
 
-// 业务指标骨架（阶段 4 第二批）。Grafana 仪表盘见 deploy/grafana/；
-// 不宣称已完成全量 EvalOps 闭环。
+// 业务指标（阶段 4 观测闭环）。低基数标签；禁止 run_id/session_id。
+// Grafana 见 deploy/grafana/；不宣称未实测的压测/RTO。
 
 var (
 	RateLimitRejected = promauto.NewCounterVec(prometheus.CounterOpts{
@@ -38,4 +38,44 @@ var (
 		Name: "aegis_tool_calls_total",
 		Help: "Tool calls by result",
 	}, []string{"result"})
+
+	AgentRunDuration = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "aegis_agent_run_duration_seconds",
+		Help:    "Wall time of one agent.run",
+		Buckets: []float64{0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60},
+	}, []string{"result"})
+
+	LLMCallDuration = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "aegis_llm_call_duration_seconds",
+		Help:    "Wall time of one llm.call",
+		Buckets: []float64{0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30},
+	}, []string{"result"})
+
+	ToolCallDuration = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "aegis_tool_call_duration_seconds",
+		Help:    "Wall time of one tool.call",
+		Buckets: []float64{0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10},
+	}, []string{"result"})
+
+	FirstEventLatency = promauto.NewHistogram(prometheus.HistogramOpts{
+		Name:    "aegis_first_event_latency_seconds",
+		Help:    "Chat accept to first SSE/gRPC event sent to client",
+		Buckets: []float64{0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5},
+	})
+
+	TokensTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "aegis_tokens_total",
+		Help: "Accumulated LLM tokens by type",
+	}, []string{"type"}) // prompt | completion
+
+	ReactIterations = promauto.NewHistogram(prometheus.HistogramOpts{
+		Name:    "aegis_react_iterations",
+		Help:    "ReAct iterations per completed run",
+		Buckets: []float64{1, 2, 3, 4, 5, 8, 10, 15, 20},
+	})
+
+	SessionsActive = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "aegis_sessions_active",
+		Help: "In-flight Chat RPCs on this engine instance",
+	})
 )

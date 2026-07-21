@@ -86,6 +86,29 @@ services:
       - "9090:9090"
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  tempo:
+    image: grafana/tempo:2.7.1
+    container_name: ap-tempo
+    command: ["-config.file=/etc/tempo/tempo.yaml"]
+    ports:
+      - "3200:3200"
+    volumes:
+      - ./tempo/tempo.yaml:/etc/tempo/tempo.yaml:ro
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.120.0
+    container_name: ap-otel-collector
+    command: ["--config=/etc/otelcol/config.yaml"]
+    ports:
+      - "4317:4317"
+      - "4318:4318"
+    volumes:
+      - ./otel-collector/config.yaml:/etc/otelcol/config.yaml:ro
+    depends_on:
+      - tempo
 
   grafana:
     image: grafana/grafana:13.1.0
@@ -93,10 +116,16 @@ services:
     environment:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
     ports:
       - "3000:3000"
     volumes:
       - grafana_data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/aegis-agent-engine.json:/var/lib/grafana/dashboards/aegis-agent-engine.json:ro
+    depends_on:
+      - prometheus
+      - tempo
 
   # ---- 双 Engine + Envoy gRPC LB（阶段 2）----
   # Admin 指向 localhost:50050；单机本地调试仍可用裸 :50051。
@@ -113,11 +142,15 @@ services:
       ETCD_ADDR: etcd:2379
       ENGINE_OWNER_ID: engine-a
       LEASE_TTL: 30s
+      OTEL_EXPORTER_OTLP_ENDPOINT: otel-collector:4317
+      OTEL_SERVICE_NAME: agent-engine
     depends_on:
       redis:
         condition: service_healthy
       postgres:
         condition: service_healthy
+      otel-collector:
+        condition: service_started
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9091/readyz"]
       interval: 5s
@@ -138,11 +171,15 @@ services:
       ETCD_ADDR: etcd:2379
       ENGINE_OWNER_ID: engine-b
       LEASE_TTL: 30s
+      OTEL_EXPORTER_OTLP_ENDPOINT: otel-collector:4317
+      OTEL_SERVICE_NAME: agent-engine
     depends_on:
       redis:
         condition: service_healthy
       postgres:
         condition: service_healthy
+      otel-collector:
+        condition: service_started
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9091/readyz"]
       interval: 5s

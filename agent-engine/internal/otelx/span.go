@@ -12,7 +12,8 @@ import (
 
 const TracerName = "aegis.agent-engine"
 
-// 标准 span 名（骨架；无 exporter 时为 noop，不宣称已完成可观测闭环）。
+// 标准 span 名。配置 OTEL_EXPORTER_OTLP_ENDPOINT 后经 Collector→Tempo 可查；
+// 未配置时为 noop。闭环验收见 deploy/grafana/README.md。
 const (
 	SpanAgentRun  = "agent.run"
 	SpanLLMCall   = "llm.call"
