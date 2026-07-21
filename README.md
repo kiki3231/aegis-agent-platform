@@ -14,19 +14,22 @@
 - calculator、只读 HTTP 两个内置工具。
 - gRPC server streaming 与 Java SSE 桥接。
 - Agent CRUD、版本发布和会话消息落库。
-- Redis 上下文结果外置和会话并发锁。
-- etcd 动态 HTTP 工具注册。
-- PostgreSQL、Redis、etcd、Kafka、Prometheus、Grafana 的本地 Compose 配置。
+- Redis 上下文结果外置、会话并发锁、lease/fencing。
+- etcd 动态 HTTP 工具注册与 Outbox 最终一致。
+- 工具调用审计状态机（含 UNKNOWN 禁盲目重试）与幂等去重骨架。
+- JWT（ADMIN/DEVELOPER/VIEWER）、可选内部 gRPC TLS、Secret 仅存引用。
+- LLM 退避熔断、四级限流、有界事件队列。
+- OTel（OTLP→Collector→Tempo）、Prometheus 业务指标与 Grafana 自动 provisioning。
+- PostgreSQL、Redis、etcd、Kafka、Prometheus、Grafana、Tempo、OTel Collector 的本地 Compose 配置。
 
 尚未实现：
 
-- 跨 Engine 实例的运行中会话恢复。
-- 持久化事件流、请求幂等和副作用工具去重。
-- MCP client、RAG 入库与检索、Supervisor-Worker。
-- 完整 OTel、业务指标、压测和故障演练。
-- 面向生产环境的认证授权和 Secret 管理。
+- MCP client 与动态 MCP Server 接入。
+- RAG 入库与检索、Supervisor-Worker。
+- 压测基线与 kill-owner 30s RTO 端到端计时演练。
+- Envoy TLS 终结与生产级证书轮换。
 
-因此当前版本是可演示的早期 MVP，不应描述为已经生产就绪。
+因此当前版本是可演示的执行控制面（至阶段 4），不应描述为已经生产就绪。
 
 ## 目录结构
 

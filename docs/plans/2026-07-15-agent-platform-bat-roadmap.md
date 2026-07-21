@@ -12,28 +12,23 @@
 
 ## 执行检查点
 
-- 当前阶段：阶段 4——安全、过载保护与可观测性（进行中）
-- 当前状态：阶段 4 **第一批 + 第二批**已提交到 `feat/stage-4-security-observability`（待推送/PR；**未宣称整阶段完成**）
-- 已完成阶段：阶段 0（PR #1）；阶段 1（PR #10）；阶段 2（PR #13）；阶段 3（PR #14 squash 合入 main）
-- 阶段 4 第一批交付：JWT+RBAC（ADMIN/DEVELOPER/VIEWER）；gRPC TLS 可选 + `deploy/certs` 可测证书方案；Secret 仅存 `env:` 引用；LLM 429/5xx 退避与熔断骨架
-- 阶段 4 第二批交付：
-  - 四级限流（global/user/agent/model；Redis 固定窗口；不可用 fail-closed；user 维暂用 session_id）
-  - 有界事件队列（`drop_tokens` / `fail_fast`）+ Admin 有界 Chat 线程池（禁无限 `new Thread`）
-  - OTel span 骨架（`agent.run` / `llm.call` / `tool.call` / `rag.search` 占位；默认 noop，无 Collector 闭环）
-  - Prometheus 业务计数器 + `deploy/grafana/aegis-agent-engine.json` 手动导入骨架
-- 阶段 4 仍未做 / 不宣称：OTel Collector→Tempo 闭环；Grafana「一次调用定位」端到端；Envoy TLS 终结；生产 CA/轮换；`stage-4-baseline.md`；30s RTO / 500 并发实测
-- 阶段 2/3 缺口（仍未宣称）：kill owner 30s RTO 端到端计时未做；无 500 并发实测
-- 下一步：推送分支并开 PR，或补强观测闭环后再合并
-- 交接：`docs/handoff/CONTINUE-STAGE-4.md`
-- 最后更新：2026-07-21（阶段 4 第一批+第二批已提交）
+- 当前阶段：阶段 5——MCP 接入（待开始）
+- 当前状态：阶段 4 代码、CI 与本机观测闭环联调完成（PR #15 + #16），见 `docs/reports/stage-4-baseline.md`
+- 已完成阶段：阶段 0（PR #1）；阶段 1（PR #10）；阶段 2（PR #13）；阶段 3（PR #14）；阶段 4——安全、过载保护与可观测性（PR #15 骨架 + PR #16 观测闭环）
+- 阶段 4 交付：JWT/RBAC；可选 gRPC TLS + Secret 引用；LLM 退避熔断；四级限流；有界队列；OTel→Collector→Tempo；Prometheus/Grafana provisioning；本机按 `run.id` 联调
+- 阶段 4 缺口（仍未宣称）：kill owner 30s RTO 端到端计时未做；无 500 并发实测；无 Envoy TLS 终结 / 生产 CA 轮换；限流 user 维暂用 session_id
+- 阶段 2/3 缺口（仍未宣称）：同上 RTO/并发；真实 etcd compact / Outbox 故障注入端到端演练未做
+- 下一步：创建 `feat/stage-5-mcp`，从官方 MCP Go SDK + stdio transport 开始
+- 交接：`docs/handoff/CONTINUE-STAGE-5.md`
+- 最后更新：2026-07-22（阶段 4 baseline + 进入阶段 5 交接）
 
 ## 事实基线
 
-当前仓库约完成目标的 45%–50%：
+当前仓库约完成目标的 55%–60%：
 
-- 已完成：自研 ReAct（显式步骤）、工具并发、循环检测、上下文压缩、gRPC Streaming、Java SSE、Agent CRUD、etcd HTTP 工具注册、run 持久化、lease/fencing、checkpoint、SSE 续传、双 Engine Compose、工具审计状态机、幂等骨架、Outbox、etcd watch 加固、HTTP SSRF 基线。
-- 部分完成：危险操作确认、Prometheus；JWT/限流/OTel 仍弱。
-- 尚未完成：MCP、RAG、多 Agent Supervisor、OTel 闭环、压测、完整故障演练计时、JWT 鉴权。
+- 已完成：自研 ReAct（显式步骤）、工具并发、循环检测、上下文压缩、gRPC Streaming、Java SSE、Agent CRUD、etcd HTTP 工具注册、run 持久化、lease/fencing、checkpoint、SSE 续传、双 Engine Compose、工具审计状态机、幂等骨架、Outbox、etcd watch 加固、HTTP SSRF 基线、JWT/RBAC、可选 gRPC TLS、LLM 熔断、四级限流、有界队列、OTel/Tempo/Grafana 本机闭环。
+- 部分完成：危险操作确认；gRPC TLS 默认关闭；限流 user 维用 session。
+- 尚未完成：MCP、RAG、多 Agent Supervisor、压测、完整故障演练计时。
 
 关键约束：
 
