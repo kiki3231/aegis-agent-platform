@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -136,6 +137,11 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 		}
 		return s.sendError(stream, sessionID, candidateRunID, 0, "RATE_LIMITED", err.Error())
 	}
+
+	metrics.SessionsActive.Inc()
+	defer metrics.SessionsActive.Dec()
+	chatStart := time.Now()
+	var firstEventOnce sync.Once
 
 	if s.leases == nil {
 		return s.sendError(stream, sessionID, candidateRunID, 0, "LEASE_UNAVAILABLE", "租约管理器未配置，拒绝无锁执行")
@@ -300,6 +306,9 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 				sendDone <- err
 				return
 			}
+			firstEventOnce.Do(func() {
+				metrics.FirstEventLatency.Observe(time.Since(chatStart).Seconds())
+			})
 		}
 		if n := events.Dropped(); n > 0 {
 			metrics.EventQueueDropped.Add(float64(n))
@@ -325,12 +334,23 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 		attribute.String("agent.id", req.GetAgentId()),
 		attribute.String("llm.model", model),
 	)
+	runStart := time.Now()
 	result, runErr := s.runner.Run(runCtx, sessionID, "", def, history, req.GetUserMessage(), nil, emitter, extras)
+	runDur := time.Since(runStart).Seconds()
 	otelx.End(span, runErr)
 	if runErr != nil {
 		metrics.AgentRuns.WithLabelValues("error").Inc()
+		metrics.AgentRunDuration.WithLabelValues("error").Observe(runDur)
 	} else {
 		metrics.AgentRuns.WithLabelValues("ok").Inc()
+		metrics.AgentRunDuration.WithLabelValues("ok").Observe(runDur)
+		metrics.ReactIterations.Observe(float64(result.Iterations))
+		if result.Usage.PromptTokens > 0 {
+			metrics.TokensTotal.WithLabelValues("prompt").Add(float64(result.Usage.PromptTokens))
+		}
+		if result.Usage.CompletionTokens > 0 {
+			metrics.TokensTotal.WithLabelValues("completion").Add(float64(result.Usage.CompletionTokens))
+		}
 	}
 
 	if runErr != nil {

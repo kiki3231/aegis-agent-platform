@@ -164,18 +164,22 @@ func (r *ReactLoop) Run(ctx context.Context, opts Options, tools []*tool.Tool, h
 				attribute.String("llm.model", opts.Model),
 				attribute.Int("llm.iteration", iter),
 			)
+			llmStart := time.Now()
 			resp, err := r.llmClient.Chat(llmCtx, llm.Request{
 				Model:       opts.Model,
 				Messages:    msgs,
 				Tools:       effectiveSchemas,
 				Temperature: opts.Temperature,
 			}, onChunk)
+			llmDur := time.Since(llmStart).Seconds()
 			otelx.End(llmSpan, err)
 			if err != nil {
 				metrics.LLMCalls.WithLabelValues("error").Inc()
+				metrics.LLMCallDuration.WithLabelValues("error").Observe(llmDur)
 				return nil, fmt.Errorf("LLM 调用失败(第%d轮): %w", iter, err)
 			}
 			metrics.LLMCalls.WithLabelValues("ok").Inc()
+			metrics.LLMCallDuration.WithLabelValues("ok").Observe(llmDur)
 			totalUsage.PromptTokens += resp.Usage.PromptTokens
 			totalUsage.CompletionTokens += resp.Usage.CompletionTokens
 			totalUsage.TotalTokens += resp.Usage.TotalTokens
@@ -255,6 +259,7 @@ func (r *ReactLoop) Run(ctx context.Context, opts Options, tools []*tool.Tool, h
 				attribute.String("llm.model", opts.Model),
 				attribute.String("llm.phase", "converge"),
 			)
+			llmStart := time.Now()
 			resp, err := r.llmClient.Chat(llmCtx, llm.Request{
 				Model:       opts.Model,
 				Messages:    append(msgs, convergeMessage()),
@@ -262,12 +267,17 @@ func (r *ReactLoop) Run(ctx context.Context, opts Options, tools []*tool.Tool, h
 			}, func(c llm.StreamChunk) {
 				_ = EmitJSON(ctx, emitter, opts.SessionID, EventToken, opts.AgentName, map[string]string{"content": c.ContentDelta})
 			})
+			llmDur := time.Since(llmStart).Seconds()
 			otelx.End(llmSpan, err)
 			if err != nil {
 				metrics.LLMCalls.WithLabelValues("error").Inc()
+				metrics.LLMCallDuration.WithLabelValues("error").Observe(llmDur)
 				return nil, fmt.Errorf("收敛调用失败: %w", err)
 			}
 			metrics.LLMCalls.WithLabelValues("ok").Inc()
+			metrics.LLMCallDuration.WithLabelValues("ok").Observe(llmDur)
+			totalUsage.PromptTokens += resp.Usage.PromptTokens
+			totalUsage.CompletionTokens += resp.Usage.CompletionTokens
 			totalUsage.TotalTokens += resp.Usage.TotalTokens
 			finalAnswer = resp.Content
 			iter = maxIter
@@ -335,16 +345,20 @@ func (r *ReactLoop) executeOne(ctx context.Context, opts Options, call llm.ToolC
 		attribute.String("tool.name", call.Function.Name),
 		attribute.String("tool.call_id", call.ID),
 	)
+	toolStart := time.Now()
 	res := r.executor.ExecuteCall(toolCtx, tool.CallMeta{
 		SessionID: opts.SessionID,
 		RunID:     opts.RunID,
 		CallID:    call.ID,
 	}, t, args)
+	toolDur := time.Since(toolStart).Seconds()
 	otelx.End(toolSpan, res.Err)
 	if res.Err != nil {
 		metrics.ToolCalls.WithLabelValues("error").Inc()
+		metrics.ToolCallDuration.WithLabelValues("error").Observe(toolDur)
 	} else {
 		metrics.ToolCalls.WithLabelValues("ok").Inc()
+		metrics.ToolCallDuration.WithLabelValues("ok").Observe(toolDur)
 	}
 	errStr := ""
 	if res.Err != nil {

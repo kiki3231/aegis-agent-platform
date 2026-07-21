@@ -14,14 +14,26 @@
   },
   "editable": true,
   "fiscalYearStartMonth": 0,
-  "graphTooltip": 0,
+  "graphTooltip": 1,
   "id": null,
-  "links": [],
+  "links": [
+    {
+      "asDropdown": false,
+      "icon": "external link",
+      "includeVars": false,
+      "keepTime": true,
+      "targetBlank": true,
+      "title": "Tempo Explore (filter span.attr.run.id)",
+      "tooltip": "在 Explore→Tempo 用 {name=\"agent.run\"} 与 span 属性 run.id 定位一次完整调用",
+      "type": "link",
+      "url": "/explore?orgId=1&left=%7B%22datasource%22:%22tempo%22,%22queries%22:%5B%7B%22query%22:%22%7Bname%3D%5C%22agent.run%5C%22%7D%22,%22queryType%22:%22traceql%22%7D%5D%7D"
+    }
+  ],
   "panels": [
     {
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "fieldConfig": { "defaults": {}, "overrides": [] },
-      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 0 },
+      "gridPos": { "h": 7, "w": 8, "x": 0, "y": 0 },
       "id": 1,
       "targets": [
         {
@@ -35,8 +47,36 @@
     },
     {
       "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 0 },
+      "gridPos": { "h": 7, "w": 8, "x": 8, "y": 0 },
       "id": 2,
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum(rate(aegis_agent_run_duration_seconds_bucket[5m])) by (le, result))",
+          "legendFormat": "p95 {{result}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Agent run duration p95",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 7, "w": 8, "x": 16, "y": 0 },
+      "id": 3,
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum(rate(aegis_first_event_latency_seconds_bucket[5m])) by (le))",
+          "legendFormat": "p95",
+          "refId": "A"
+        }
+      ],
+      "title": "First event latency p95",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 7, "w": 8, "x": 0, "y": 7 },
+      "id": 4,
       "targets": [
         {
           "expr": "sum(rate(aegis_llm_calls_total[5m])) by (result)",
@@ -49,8 +89,78 @@
     },
     {
       "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 0 },
-      "id": 3,
+      "gridPos": { "h": 7, "w": 8, "x": 8, "y": 7 },
+      "id": 5,
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum(rate(aegis_llm_call_duration_seconds_bucket[5m])) by (le, result))",
+          "legendFormat": "p95 {{result}}",
+          "refId": "A"
+        }
+      ],
+      "title": "LLM call duration p95",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 7, "w": 8, "x": 16, "y": 7 },
+      "id": 6,
+      "targets": [
+        {
+          "expr": "sum(rate(aegis_tool_calls_total{result=\"ok\"}[5m])) / clamp_min(sum(rate(aegis_tool_calls_total[5m])), 1e-9)",
+          "legendFormat": "success_rate",
+          "refId": "A"
+        }
+      ],
+      "title": "Tool success rate",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 7, "w": 8, "x": 0, "y": 14 },
+      "id": 7,
+      "targets": [
+        {
+          "expr": "sum(rate(aegis_tokens_total[5m])) by (type)",
+          "legendFormat": "{{type}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Token rate",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 7, "w": 8, "x": 8, "y": 14 },
+      "id": 8,
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum(rate(aegis_react_iterations_bucket[5m])) by (le))",
+          "legendFormat": "p95 iterations",
+          "refId": "A"
+        }
+      ],
+      "title": "ReAct iterations p95",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 7, "w": 8, "x": 16, "y": 14 },
+      "id": 9,
+      "targets": [
+        {
+          "expr": "sum(aegis_sessions_active)",
+          "legendFormat": "active",
+          "refId": "A"
+        }
+      ],
+      "title": "Sessions active",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 21 },
+      "id": 10,
       "targets": [
         {
           "expr": "sum(rate(aegis_rate_limit_rejected_total[5m])) by (dimension)",
@@ -63,8 +173,8 @@
     },
     {
       "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
-      "id": 4,
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 21 },
+      "id": 11,
       "targets": [
         {
           "expr": "sum(rate(aegis_event_queue_dropped_total[5m]))",
@@ -79,28 +189,15 @@
       ],
       "title": "Event queue pressure",
       "type": "timeseries"
-    },
-    {
-      "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
-      "id": 5,
-      "targets": [
-        {
-          "expr": "sum(rate(aegis_tool_calls_total[5m])) by (result)",
-          "legendFormat": "{{result}}",
-          "refId": "A"
-        }
-      ],
-      "title": "Tool calls (rate)",
-      "type": "timeseries"
     }
   ],
   "schemaVersion": 39,
-  "tags": ["aegis", "stage-4"],
+  "tags": ["aegis", "stage-4", "observability"],
   "templating": { "list": [] },
   "time": { "from": "now-1h", "to": "now" },
+  "timepicker": {},
   "timezone": "browser",
-  "title": "Aegis Agent Engine (stage-4 skeleton)",
+  "title": "Aegis Agent Engine",
   "uid": "aegis-agent-engine-s4",
-  "version": 1
+  "version": 2
 }

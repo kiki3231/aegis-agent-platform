@@ -23,6 +23,7 @@ import (
 	"github.com/agent-platform/agent-engine/internal/lease"
 	"github.com/agent-platform/agent-engine/internal/llm"
 	_ "github.com/agent-platform/agent-engine/internal/metrics" // register prometheus collectors
+	"github.com/agent-platform/agent-engine/internal/otelx"
 	"github.com/agent-platform/agent-engine/internal/planner"
 	"github.com/agent-platform/agent-engine/internal/ratelimit"
 	"github.com/agent-platform/agent-engine/internal/recovery"
@@ -38,6 +39,21 @@ import (
 func main() {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	cfg := config.Load()
+
+	otelCtx, otelCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	otelProvider, err := otelx.Init(otelCtx)
+	otelCancel()
+	if err != nil {
+		slog.Error("otel_init", "err", err)
+		os.Exit(1)
+	}
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), otelx.ShutdownTimeout)
+		defer cancel()
+		if err := otelProvider.Shutdown(shutdownCtx); err != nil {
+			slog.Warn("otel_shutdown", "err", err)
+		}
+	}()
 
 	var llmClient llm.Client
 	if cfg.LLMAPIKey != "" && cfg.LLMBaseURL != "" {

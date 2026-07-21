@@ -4,8 +4,11 @@ global:
 scrape_configs:
   - job_name: agent-engine
     static_configs:
-      - targets: ["host.docker.internal:9091"]   # Go 引擎 /metrics
+      - targets:
+          - engine-a:9091
+          - engine-b:9091
+          - host.docker.internal:9091 # 本机 go run 调试
   - job_name: agent-admin
     metrics_path: /actuator/prometheus
     static_configs:
-      - targets: ["host.docker.internal:8080"]   # Spring Boot actuator
+      - targets: ["host.docker.internal:8080"]
