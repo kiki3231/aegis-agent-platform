@@ -28,9 +28,13 @@ public class OutboxPublisher {
 
     private static final Logger log = LoggerFactory.getLogger(OutboxPublisher.class);
     public static final String ETCD_TOOL_PREFIX = "/agent-platform/tools/";
+    public static final String ETCD_MCP_PREFIX = "/agent-platform/mcp-servers/";
     public static final String AGGREGATE_TOOL = "tool";
+    public static final String AGGREGATE_MCP = "mcp_server";
     public static final String EVENT_TOOL_UPSERT = "TOOL_UPSERT";
     public static final String EVENT_TOOL_DELETE = "TOOL_DELETE";
+    public static final String EVENT_MCP_UPSERT = "MCP_UPSERT";
+    public static final String EVENT_MCP_DELETE = "MCP_DELETE";
     public static final String STATUS_PENDING = "PENDING";
     public static final String STATUS_PUBLISHED = "PUBLISHED";
 
@@ -115,6 +119,26 @@ public class OutboxPublisher {
                 throw new IllegalArgumentException("TOOL_UPSERT payload missing name");
             }
             String key = ETCD_TOOL_PREFIX + nameObj;
+            etcdKv.put(
+                    ByteSequence.from(key, StandardCharsets.UTF_8),
+                    ByteSequence.from(ev.getPayload(), StandardCharsets.UTF_8)
+            ).get();
+            return;
+        }
+        if (EVENT_MCP_DELETE.equals(ev.getEventType())) {
+            Map<String, Object> body = mapper.readValue(ev.getPayload(), Map.class);
+            String name = String.valueOf(body.getOrDefault("name", ev.getAggregateId()));
+            String key = ETCD_MCP_PREFIX + name;
+            etcdKv.delete(ByteSequence.from(key, StandardCharsets.UTF_8)).get();
+            return;
+        }
+        if (EVENT_MCP_UPSERT.equals(ev.getEventType())) {
+            Map<String, Object> body = mapper.readValue(ev.getPayload(), Map.class);
+            Object nameObj = body.get("name");
+            if (nameObj == null || String.valueOf(nameObj).isBlank()) {
+                throw new IllegalArgumentException("MCP_UPSERT payload missing name");
+            }
+            String key = ETCD_MCP_PREFIX + nameObj;
             etcdKv.put(
                     ByteSequence.from(key, StandardCharsets.UTF_8),
                     ByteSequence.from(ev.getPayload(), StandardCharsets.UTF_8)

@@ -33,6 +33,7 @@ import (
 	"github.com/agent-platform/agent-engine/internal/tool"
 	"github.com/agent-platform/agent-engine/internal/tool/builtin"
 	"github.com/agent-platform/agent-engine/internal/tool/etcdstore"
+	toolmcp "github.com/agent-platform/agent-engine/internal/tool/mcp"
 	"github.com/agent-platform/agent-engine/internal/toolinv"
 )
 
@@ -118,6 +119,16 @@ func main() {
 		os.Exit(1)
 	}
 
+	// 阶段 5：MCP Manager + etcd 目录 watch（动态 Attach/Detach，无需重启 Engine）
+	mcpMgr := toolmcp.NewManager(registry)
+	defer func() {
+		if err := mcpMgr.Close(); err != nil {
+			slog.Warn("mcp_manager_close", "err", err)
+		}
+	}()
+	slog.Info("mcp_manager", "status", "ready", "sdk", "modelcontextprotocol/go-sdk@v1.6.1",
+		"transports", "stdio+streamable-http", "catalog", "/agent-platform/mcp-servers/")
+
 	etcdCtx, etcdCancel := context.WithCancel(context.Background())
 	defer etcdCancel()
 	if watcher, err := etcdstore.NewWatcher([]string{cfg.EtcdAddr}, registry); err == nil {
@@ -130,6 +141,17 @@ func main() {
 		slog.Info("etcd_watcher", "addr", cfg.EtcdAddr)
 	} else {
 		slog.Warn("etcd_watcher_skip", "err", err)
+	}
+	if mcpWatch, err := toolmcp.NewCatalogWatcher([]string{cfg.EtcdAddr}, mcpMgr); err == nil {
+		go func() {
+			if err := mcpWatch.Start(etcdCtx); err != nil && etcdCtx.Err() == nil {
+				slog.Warn("mcp_etcd_watch_stopped", "err", err)
+			}
+		}()
+		defer mcpWatch.Close()
+		slog.Info("mcp_etcd_watcher", "addr", cfg.EtcdAddr, "prefix", "/agent-platform/mcp-servers/")
+	} else {
+		slog.Warn("mcp_etcd_watcher_skip", "err", err)
 	}
 
 	var runs runstore.Store = runstore.NewMemoryStore()

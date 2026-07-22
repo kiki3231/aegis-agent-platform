@@ -20,16 +20,16 @@
 - JWT（ADMIN/DEVELOPER/VIEWER）、可选内部 gRPC TLS、Secret 仅存引用。
 - LLM 退避熔断、四级限流、有界事件队列。
 - OTel（OTLP→Collector→Tempo）、Prometheus 业务指标与 Grafana 自动 provisioning。
+- 官方 MCP Go SDK（stdio / Streamable HTTP）、`mcp__server__tool`、Outbox→etcd 动态接入、stdio 熔断拉起。
 - PostgreSQL、Redis、etcd、Kafka、Prometheus、Grafana、Tempo、OTel Collector 的本地 Compose 配置。
 
 尚未实现：
 
-- MCP client 与动态 MCP Server 接入。
 - RAG 入库与检索、Supervisor-Worker。
 - 压测基线与 kill-owner 30s RTO 端到端计时演练。
 - Envoy TLS 终结与生产级证书轮换。
 
-因此当前版本是可演示的执行控制面（至阶段 4），不应描述为已经生产就绪。
+因此当前版本是可演示的执行控制面（至阶段 5），不应描述为已经生产就绪。
 
 ## 目录结构
 
