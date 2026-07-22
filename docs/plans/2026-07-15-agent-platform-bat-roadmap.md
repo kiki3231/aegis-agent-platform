@@ -12,23 +12,23 @@
 
 ## 执行检查点
 
-- 当前阶段：阶段 5——MCP 接入（待开始）
-- 当前状态：阶段 4 代码、CI 与本机观测闭环联调完成（PR #15 + #16），见 `docs/reports/stage-4-baseline.md`
-- 已完成阶段：阶段 0（PR #1）；阶段 1（PR #10）；阶段 2（PR #13）；阶段 3（PR #14）；阶段 4——安全、过载保护与可观测性（PR #15 骨架 + PR #16 观测闭环）
-- 阶段 4 交付：JWT/RBAC；可选 gRPC TLS + Secret 引用；LLM 退避熔断；四级限流；有界队列；OTel→Collector→Tempo；Prometheus/Grafana provisioning；本机按 `run.id` 联调
-- 阶段 4 缺口（仍未宣称）：kill owner 30s RTO 端到端计时未做；无 500 并发实测；无 Envoy TLS 终结 / 生产 CA 轮换；限流 user 维暂用 session_id
-- 阶段 2/3 缺口（仍未宣称）：同上 RTO/并发；真实 etcd compact / Outbox 故障注入端到端演练未做
-- 下一步：创建 `feat/stage-5-mcp`，从官方 MCP Go SDK + stdio transport 开始
-- 交接：`docs/handoff/CONTINUE-STAGE-5.md`
-- 最后更新：2026-07-22（阶段 4 baseline + 进入阶段 5 交接）
+- 当前阶段：阶段 6——RAG 混合检索 MVP（待开始）
+- 当前状态：阶段 5 MCP 代码与自动化测试完成（`feat/stage-5-mcp`），见 `docs/reports/stage-5-baseline.md`
+- 已完成阶段：阶段 0（PR #1）；阶段 1（PR #10）；阶段 2（PR #13）；阶段 3（PR #14）；阶段 4（PR #15 + #16）；阶段 5——MCP 接入（PR [#18](https://github.com/kiki3231/aegis-agent-platform/pull/18)，待合入）
+- 阶段 5 交付：官方 go-sdk v1.6.1；stdio / Streamable HTTP；`mcp__server__tool`；Supervise 熔断；Admin/Outbox/etcd 动态 Attach；MCP 指标；demo server
+- 阶段 5 缺口（仍未宣称）：Admin→etcd→Engine 本机长稳 E2E 计时未做；无 30s RTO / 500 并发实测
+- 阶段 4 缺口（仍未宣称）：同上 RTO/并发；无 Envoy TLS 终结 / 生产 CA 轮换；限流 user 维暂用 session_id
+- 下一步：合入阶段 5 后创建 `feat/stage-6-rag`，从 `agent-ingest` + Kafka `doc.ingest` 开始
+- 交接：`docs/handoff/CONTINUE-STAGE-6.md`
+- 最后更新：2026-07-23（阶段 5 baseline + 进入阶段 6 交接）
 
 ## 事实基线
 
-当前仓库约完成目标的 55%–60%：
+当前仓库约完成目标的 65%–70%：
 
-- 已完成：自研 ReAct（显式步骤）、工具并发、循环检测、上下文压缩、gRPC Streaming、Java SSE、Agent CRUD、etcd HTTP 工具注册、run 持久化、lease/fencing、checkpoint、SSE 续传、双 Engine Compose、工具审计状态机、幂等骨架、Outbox、etcd watch 加固、HTTP SSRF 基线、JWT/RBAC、可选 gRPC TLS、LLM 熔断、四级限流、有界队列、OTel/Tempo/Grafana 本机闭环。
+- 已完成：自研 ReAct（显式步骤）、工具并发、循环检测、上下文压缩、gRPC Streaming、Java SSE、Agent CRUD、etcd HTTP 工具注册、run 持久化、lease/fencing、checkpoint、SSE 续传、双 Engine Compose、工具审计状态机、幂等骨架、Outbox、etcd watch 加固、HTTP SSRF 基线、JWT/RBAC、可选 gRPC TLS、LLM 熔断、四级限流、有界队列、OTel/Tempo/Grafana 本机闭环、**官方 MCP SDK + stdio/Streamable HTTP + 动态目录 + 熔断**。
 - 部分完成：危险操作确认；gRPC TLS 默认关闭；限流 user 维用 session。
-- 尚未完成：MCP、RAG、多 Agent Supervisor、压测、完整故障演练计时。
+- 尚未完成：RAG、多 Agent Supervisor、压测、完整故障演练计时。
 
 关键约束：
 

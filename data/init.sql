@@ -1,4 +1,4 @@
--- Agent 缂栨帓骞冲彴寤鸿〃鑴氭湰锛圥ostgreSQL 16 + pgvector 0.7锛?-- 鐢?docker-entrypoint-initdb.d 鍦ㄩ娆″惎鍔ㄦ椂鑷姩鎵ц
+﻿-- Agent 缂栨帓骞冲彴寤鸿〃鑴氭湰锛圥ostgreSQL 16 + pgvector 0.7锛?-- 鐢?docker-entrypoint-initdb.d 鍦ㄩ娆″惎鍔ㄦ椂鑷姩鎵ц
 --
 -- 鈿?鏈満 pgAdmin 鑻ユ姤 extension "vector" is not available锛?--    璇存槑鏈畨瑁?pgvector锛岃鏀规墽琛?data/init-core.sql锛堣 tips/pgvector-setup.md锛?
 CREATE EXTENSION IF NOT EXISTS vector;
@@ -48,7 +48,7 @@ CREATE TABLE IF NOT EXISTS tools (
 CREATE TABLE IF NOT EXISTS mcp_servers (
     id           BIGSERIAL PRIMARY KEY,
     name         VARCHAR(128) NOT NULL UNIQUE,
-    transport    VARCHAR(16) NOT NULL,             -- stdio / sse
+    transport    VARCHAR(16) NOT NULL,             -- stdio / streamable_http (sse legacy)
     endpoint     VARCHAR(512) NOT NULL,            -- stdio: 鍛戒护琛? sse: URL
     auth_config  JSONB NOT NULL DEFAULT '{}',
     status       VARCHAR(16) NOT NULL DEFAULT 'inactive',  -- inactive / active / failed

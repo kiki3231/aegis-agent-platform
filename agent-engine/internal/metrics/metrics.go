@@ -78,4 +78,35 @@ var (
 		Name: "aegis_sessions_active",
 		Help: "In-flight Chat RPCs on this engine instance",
 	})
+
+	// —— 阶段 5 MCP ——
+	MCPAttachTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "aegis_mcp_attach_total",
+		Help: "MCP server attach attempts by result",
+	}, []string{"transport", "result"}) // result: ok|error
+
+	MCPDetachTotal = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "aegis_mcp_detach_total",
+		Help: "MCP server detach operations",
+	})
+
+	MCPRestartTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "aegis_mcp_restart_total",
+		Help: "MCP stdio restart attempts by result",
+	}, []string{"result"}) // ok|error
+
+	MCPCircuitOpenTotal = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "aegis_mcp_circuit_open_total",
+		Help: "Times an MCP server circuit opened",
+	})
+
+	MCPHealthCheckTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "aegis_mcp_health_check_total",
+		Help: "MCP health checks by result",
+	}, []string{"result"}) // ok|error
+
+	MCPServers = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "aegis_mcp_servers",
+		Help: "Attached MCP servers by observed state",
+	}, []string{"state"}) // healthy|unhealthy|restarting|circuit_open
 )
