@@ -10,7 +10,7 @@
 
 ## 收口摘要
 
-- 分支：`feat/stage-5-mcp`（`.worktrees/phase-5-mcp`）
+- 分支：`feat/stage-5-mcp` → PR [#18](https://github.com/kiki3231/aegis-agent-platform/pull/18)（`.worktrees/phase-5-mcp`）
 - 官方 go-sdk v1.6.1；stdio + Streamable HTTP；`mcp__server__tool`
 - Supervise 熔断拉起；Admin/Outbox/etcd 动态目录；MCP Prometheus 指标
 - **勿宣称：** 本机 etcd 长稳 E2E 计时、30s RTO、500 并发

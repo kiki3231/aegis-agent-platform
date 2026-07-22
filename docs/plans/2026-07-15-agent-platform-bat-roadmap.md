@@ -14,7 +14,7 @@
 
 - 当前阶段：阶段 6——RAG 混合检索 MVP（待开始）
 - 当前状态：阶段 5 MCP 代码与自动化测试完成（`feat/stage-5-mcp`），见 `docs/reports/stage-5-baseline.md`
-- 已完成阶段：阶段 0（PR #1）；阶段 1（PR #10）；阶段 2（PR #13）；阶段 3（PR #14）；阶段 4（PR #15 + #16）；阶段 5——MCP 接入（本分支待合入）
+- 已完成阶段：阶段 0（PR #1）；阶段 1（PR #10）；阶段 2（PR #13）；阶段 3（PR #14）；阶段 4（PR #15 + #16）；阶段 5——MCP 接入（PR [#18](https://github.com/kiki3231/aegis-agent-platform/pull/18)，待合入）
 - 阶段 5 交付：官方 go-sdk v1.6.1；stdio / Streamable HTTP；`mcp__server__tool`；Supervise 熔断；Admin/Outbox/etcd 动态 Attach；MCP 指标；demo server
 - 阶段 5 缺口（仍未宣称）：Admin→etcd→Engine 本机长稳 E2E 计时未做；无 30s RTO / 500 并发实测
 - 阶段 4 缺口（仍未宣称）：同上 RTO/并发；无 Envoy TLS 终结 / 生产 CA 轮换；限流 user 维暂用 session_id

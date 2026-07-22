@@ -5,7 +5,7 @@
 **保存日期：** 2026-07-23  
 **仓库：** https://github.com/kiki3231/aegis-agent-platform（私有）  
 **本地路径：** `E:\工作相关\项目\project1-agent`  
-**阶段 5：** `feat/stage-5-mcp`（见 `docs/reports/stage-5-baseline.md`；合入 main 后回填 PR 编号）
+**阶段 5：** PR [#18](https://github.com/kiki3231/aegis-agent-platform/pull/18)（见 `docs/reports/stage-5-baseline.md`；合入 main 后以 squash commit 为准）
 
 ---
 

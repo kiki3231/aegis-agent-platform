@@ -4,7 +4,7 @@
 
 **验证平台：** Windows 11 / PowerShell
 
-**阶段分支：** `feat/stage-5-mcp` → PR（见 GitHub；合入后回填编号）
+**阶段分支：** `feat/stage-5-mcp` → PR [#18](https://github.com/kiki3231/aegis-agent-platform/pull/18)
 
 **工作树：** `.worktrees/phase-5-mcp`
 
