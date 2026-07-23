@@ -75,8 +75,9 @@ func redact(s string) string {
 	return s
 }
 
-// RAGSearchPlaceholder 阶段 6 前的占位：创建并立即结束，便于链路命名统一。
+// RAGSearchPlaceholder 已弃用：阶段 6 由 rag_search 工具创建真实 rag.search span。
+// 保留函数以免旧测试编译失败。
 func RAGSearchPlaceholder(ctx context.Context, kbID string) {
-	_, span := Start(ctx, SpanRAGSearch, attribute.String("kb.id", kbID))
+	_, span := Start(ctx, SpanRAGSearch, attribute.String("kb.id", kbID), attribute.Bool("rag.placeholder", true))
 	End(span, nil)
 }

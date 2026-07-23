@@ -12,15 +12,14 @@
 
 ## 执行检查点
 
-- 当前阶段：阶段 6——RAG 混合检索 MVP（待开始）
-- 当前状态：阶段 5 MCP 代码与自动化测试完成（`feat/stage-5-mcp`），见 `docs/reports/stage-5-baseline.md`
-- 已完成阶段：阶段 0（PR #1）；阶段 1（PR #10）；阶段 2（PR #13）；阶段 3（PR #14）；阶段 4（PR #15 + #16）；阶段 5——MCP 接入（PR [#18](https://github.com/kiki3231/aegis-agent-platform/pull/18)，待合入）
-- 阶段 5 交付：官方 go-sdk v1.6.1；stdio / Streamable HTTP；`mcp__server__tool`；Supervise 熔断；Admin/Outbox/etcd 动态 Attach；MCP 指标；demo server
-- 阶段 5 缺口（仍未宣称）：Admin→etcd→Engine 本机长稳 E2E 计时未做；无 30s RTO / 500 并发实测
-- 阶段 4 缺口（仍未宣称）：同上 RTO/并发；无 Envoy TLS 终结 / 生产 CA 轮换；限流 user 维暂用 session_id
-- 下一步：合入阶段 5 后创建 `feat/stage-6-rag`，从 `agent-ingest` + Kafka `doc.ingest` 开始
-- 交接：`docs/handoff/CONTINUE-STAGE-6.md`
-- 最后更新：2026-07-23（阶段 5 baseline + 进入阶段 6 交接）
+- 当前阶段：阶段 7——Supervisor-Worker（待开始；等阶段 6 PR 合入）
+- 当前状态：阶段 6 RAG 代码与自动化测试完成（`feat/stage-6-rag`），见 `docs/reports/stage-6-baseline.md`；夹具说明见 `docs/reports/stage-6-rag-eval-fixture.md`
+- 已完成阶段：阶段 0（PR #1）；阶段 1（PR #10）；阶段 2（PR #13）；阶段 3（PR #14）；阶段 4（PR #15 + #16）；阶段 5（PR #18）；阶段 6——RAG MVP（PR 待合入）
+- 阶段 6 交付：`agent-ingest`；Inbox/Outbox；Markdown 切片；Embedding→pgvector；`rag_search`（RRF+citation）；100 条评估夹具
+- 阶段 6 缺口（仍未宣称）：PDF/Word；Admin→Kafka；Compose ingest；10 万 chunk p95；生产 Recall@5≥0.80；30s RTO / 500 并发
+- 下一步：合入阶段 6 后创建 `feat/stage-7-supervisor`
+- 交接：`docs/handoff/CONTINUE-STAGE-7.md`
+- 最后更新：2026-07-24（阶段 6 baseline + 进入阶段 7 交接）
 
 ## 事实基线
 
@@ -28,7 +27,8 @@
 
 - 已完成：自研 ReAct（显式步骤）、工具并发、循环检测、上下文压缩、gRPC Streaming、Java SSE、Agent CRUD、etcd HTTP 工具注册、run 持久化、lease/fencing、checkpoint、SSE 续传、双 Engine Compose、工具审计状态机、幂等骨架、Outbox、etcd watch 加固、HTTP SSRF 基线、JWT/RBAC、可选 gRPC TLS、LLM 熔断、四级限流、有界队列、OTel/Tempo/Grafana 本机闭环、**官方 MCP SDK + stdio/Streamable HTTP + 动态目录 + 熔断**。
 - 部分完成：危险操作确认；gRPC TLS 默认关闭；限流 user 维用 session。
-- 尚未完成：RAG、多 Agent Supervisor、压测、完整故障演练计时。
+- 尚未完成：RAG 生产评估与压测、多 Agent Supervisor、故障演练计时。
+- 部分完成（阶段 6）：入库 + Embedding + 混合检索 + **固定评估夹具**（生产 Recall/p95 未测）。
 
 关键约束：
 
