@@ -4,7 +4,7 @@
 
 **验证平台：** Windows 11 / PowerShell
 
-**阶段分支：** `feat/stage-6-rag`（PR 见合并后链接）
+**阶段分支：** `feat/stage-6-rag` → PR [#19](https://github.com/kiki3231/aegis-agent-platform/pull/19)
 
 **工作树：** `.worktrees/phase-6-rag`
 
