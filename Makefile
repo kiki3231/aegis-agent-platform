@@ -3,12 +3,15 @@
 PROTO_DIR := proto
 GO_OUT := agent-engine/api
 
-.PHONY: engine admin proto-go
+.PHONY: engine admin ingest proto-go
 engine:
 	cd agent-engine && go run ./cmd
 
 admin:
 	cd agent-admin && mvn spring-boot:run
+
+ingest:
+	cd agent-ingest && go run ./cmd
 
 proto-go:
 	protoc --proto_path=$(PROTO_DIR) \
@@ -29,11 +32,13 @@ test: test-go test-java
 
 test-go:
 	cd agent-engine && go test ./...
+	cd agent-ingest && go test ./...
 
 test-java:
 	cd agent-admin && mvn --batch-mode --no-transfer-progress test
 
 verify:
 	cd agent-engine && gofmt -l . && go vet ./... && go test ./...
+	cd agent-ingest && gofmt -l . && go vet ./... && go test ./...
 	cd agent-admin && mvn --batch-mode --no-transfer-progress verify
 	docker compose -f deploy/docker-compose.yml config --quiet

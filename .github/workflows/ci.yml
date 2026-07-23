@@ -52,6 +52,39 @@ jobs:
       - name: Test
         run: go test -race -coverprofile=coverage.out ./...
 
+  go-ingest:
+    name: Go Ingest
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: agent-ingest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: agent-ingest/go.mod
+          cache-dependency-path: agent-ingest/go.sum
+
+      - name: Verify formatting
+        shell: bash
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [[ -n "$unformatted" ]]; then
+            echo "以下 Go 文件未通过 gofmt："
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test -race -coverprofile=coverage.out ./...
+
   java-admin:
     name: Java Admin
     runs-on: ubuntu-latest

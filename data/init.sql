@@ -136,6 +136,13 @@ INSERT INTO tools (name, description, type, schema, timeout_ms, read_only) VALUE
  '{"type":"object","properties":{"url":{"type":"string","description":"瀹屾暣 URL"},"method":{"type":"string","enum":["GET","HEAD"],"default":"GET"},"headers":{"type":"object","description":"鍙€夎姹傚ご"}},"required":["url"]}', 15000, TRUE)
 ON CONFLICT (name) DO NOTHING;
 
+-- 阶段 6：混合检索内置工具（引擎 BuiltinDefinitions ID=3 对齐；name 唯一）
+INSERT INTO tools (name, description, type, schema, timeout_ms, read_only) VALUES
+('rag_search', '知识库混合检索（向量+全文+RRF），返回带来源引用的切片。', 'builtin',
+ '{"type":"object","properties":{"query":{"type":"string","description":"检索问句"},"top_k":{"type":"integer","description":"返回条数，默认 5","default":5},"kb_ids":{"type":"array","items":{"type":"integer"},"description":"可选；默认使用 Agent 定义中的 kb_ids"}},"required":["query"]}',
+ 15000, TRUE)
+ON CONFLICT (name) DO NOTHING;
+
 -- ---- stage-1 run persistence (from migrations/001_run_persistence.sql) ----
 
 -- 阶段 1：执行协议持久化（可对已有库重复执行）
@@ -229,3 +236,28 @@ CREATE TABLE IF NOT EXISTS outbox_events (
     published_at    TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS idx_outbox_pending ON outbox_events(status, id) WHERE status = 'PENDING';
+
+-- ---- stage-6 rag ingest inbox (from migrations/004_rag_ingest_inbox.sql) ----
+
+ALTER TABLE kb_documents
+    ADD COLUMN IF NOT EXISTS external_id VARCHAR(256) NOT NULL DEFAULT '';
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_kb_documents_kb_external
+    ON kb_documents(kb_id, external_id)
+    WHERE external_id IS NOT NULL AND external_id <> '';
+
+DROP INDEX IF EXISTS idx_kb_chunks_doc;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_kb_chunks_doc ON kb_chunks(doc_id, chunk_index);
+
+CREATE TABLE IF NOT EXISTS ingest_inbox (
+    message_id     VARCHAR(128) PRIMARY KEY,
+    topic          VARCHAR(128) NOT NULL DEFAULT 'doc.ingest',
+    status         VARCHAR(16) NOT NULL DEFAULT 'PROCESSING',
+    doc_id         BIGINT,
+    chunk_count    INT NOT NULL DEFAULT 0,
+    error_message  TEXT NOT NULL DEFAULT '',
+    payload_digest VARCHAR(64) NOT NULL DEFAULT '',
+    received_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    processed_at   TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_ingest_inbox_status ON ingest_inbox(status, received_at);

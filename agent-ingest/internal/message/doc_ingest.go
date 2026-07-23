@@ -1,0 +1,64 @@
+package message
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"strings"
+)
+
+// DocIngest 是 Kafka topic doc.ingest 的消息体（at-least-once）。
+type DocIngest struct {
+	MessageID   string `json:"message_id"`
+	KBID        int64  `json:"kb_id"`
+	ExternalID  string `json:"external_id"`
+	Title       string `json:"title"`
+	Source      string `json:"source"`
+	ContentType string `json:"content_type"` // markdown（本批）；pdf/word 延期
+	Content     string `json:"content"`
+}
+
+// ParseDocIngest 解析并校验必填字段。
+func ParseDocIngest(raw []byte) (*DocIngest, error) {
+	var m DocIngest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil, fmt.Errorf("doc.ingest json: %w", err)
+	}
+	m.MessageID = strings.TrimSpace(m.MessageID)
+	m.ExternalID = strings.TrimSpace(m.ExternalID)
+	m.Title = strings.TrimSpace(m.Title)
+	m.Source = strings.TrimSpace(m.Source)
+	m.ContentType = strings.ToLower(strings.TrimSpace(m.ContentType))
+	if m.ContentType == "" {
+		m.ContentType = "markdown"
+	}
+	if m.MessageID == "" {
+		return nil, fmt.Errorf("doc.ingest: message_id required")
+	}
+	if m.KBID <= 0 {
+		return nil, fmt.Errorf("doc.ingest: kb_id required")
+	}
+	if m.Title == "" {
+		return nil, fmt.Errorf("doc.ingest: title required")
+	}
+	if strings.TrimSpace(m.Content) == "" {
+		return nil, fmt.Errorf("doc.ingest: content required")
+	}
+	switch m.ContentType {
+	case "markdown", "md", "text/markdown":
+		m.ContentType = "markdown"
+	default:
+		return nil, fmt.Errorf("doc.ingest: unsupported content_type %q (pdf/word deferred)", m.ContentType)
+	}
+	if m.ExternalID == "" {
+		m.ExternalID = m.MessageID
+	}
+	return &m, nil
+}
+
+// Digest 返回 payload 摘要（审计用，不含完整正文）。
+func Digest(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}

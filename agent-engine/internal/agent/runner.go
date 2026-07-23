@@ -7,6 +7,7 @@ import (
 
 	"github.com/agent-platform/agent-engine/internal/llm"
 	"github.com/agent-platform/agent-engine/internal/planner"
+	"github.com/agent-platform/agent-engine/internal/rag"
 	"github.com/agent-platform/agent-engine/internal/tool"
 )
 
@@ -68,7 +69,8 @@ func (r *Runner) Run(ctx context.Context, sessionID, agentName string, def *Defi
 		model = r.defaultModel
 	}
 
-	tools := r.registry.Resolve(def.ToolIDs, def.McpServers)
+	tools := r.registry.Resolve(def.ToolIDs, def.McpServers, def.KbIDs)
+	runCtx = rag.WithKBIDs(runCtx, def.KbIDs)
 
 	opts := planner.Options{
 		SessionID:      sessionID,

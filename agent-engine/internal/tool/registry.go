@@ -49,8 +49,9 @@ func (r *Registry) Get(name string) (*Tool, bool) {
 	return t, ok
 }
 
-// Resolve 按 Agent 定义的 tool_ids + mcp server 名单解析出本次会话可用的工具集
-func (r *Registry) Resolve(toolIDs []int64, mcpServers []string) []*Tool {
+// Resolve 按 Agent 定义的 tool_ids + mcp server 名单解析出本次会话可用的工具集。
+// 当 kbIDs 非空时自动附加内置 rag_search（若已注册）。
+func (r *Registry) Resolve(toolIDs []int64, mcpServers []string, kbIDs ...[]int64) []*Tool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	var out []*Tool
@@ -69,6 +70,16 @@ func (r *Registry) Resolve(toolIDs []int64, mcpServers []string) []*Tool {
 		if t.Def.Type == "mcp" && mcpSet[t.Def.McpServer] && !seen[name] {
 			out = append(out, t)
 			seen[name] = true
+		}
+	}
+	var kbs []int64
+	if len(kbIDs) > 0 {
+		kbs = kbIDs[0]
+	}
+	if len(kbs) > 0 {
+		if t, ok := r.tools["rag_search"]; ok && !seen["rag_search"] {
+			out = append(out, t)
+			seen["rag_search"] = true
 		}
 	}
 	return out
@@ -105,8 +116,18 @@ func BuiltinDefinitions() []Definition {
 		},
 		"required": []string{"url"},
 	})
+	ragSchema, _ := json.Marshal(map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"query":  map[string]any{"type": "string", "description": "检索问句"},
+			"top_k":  map[string]any{"type": "integer", "description": "返回条数，默认 5", "default": 5},
+			"kb_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "可选；默认使用 Agent 定义中的 kb_ids"},
+		},
+		"required": []string{"query"},
+	})
 	return []Definition{
 		{ID: 1, Name: "calculator", Description: "计算数学表达式，支持 + - * / % ^ 和括号。", Type: "builtin", Schema: calcSchema, TimeoutMs: 5000, ReadOnly: true},
 		{ID: 2, Name: "http_request", Description: "发起 HTTP GET/HEAD 请求获取数据，返回状态码与响应体（截断 8KB）。", Type: "builtin", Schema: httpSchema, TimeoutMs: 15000, ReadOnly: true},
+		{ID: 3, Name: "rag_search", Description: "知识库混合检索（向量+全文+RRF），返回带来源引用的切片。Agent 配置 kb_ids 后自动可用。", Type: "builtin", Schema: ragSchema, TimeoutMs: 15000, ReadOnly: true},
 	}
 }

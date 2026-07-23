@@ -25,6 +25,7 @@ import (
 	_ "github.com/agent-platform/agent-engine/internal/metrics" // register prometheus collectors
 	"github.com/agent-platform/agent-engine/internal/otelx"
 	"github.com/agent-platform/agent-engine/internal/planner"
+	"github.com/agent-platform/agent-engine/internal/rag"
 	"github.com/agent-platform/agent-engine/internal/ratelimit"
 	"github.com/agent-platform/agent-engine/internal/recovery"
 	"github.com/agent-platform/agent-engine/internal/runstore"
@@ -111,12 +112,9 @@ func main() {
 	}
 
 	registry := tool.NewRegistry()
-	if err := registry.RegisterBuiltins(map[string]tool.Handler{
+	builtinHandlers := map[string]tool.Handler{
 		"calculator":   builtin.Calculator,
 		"http_request": builtin.HTTPRequest,
-	}, tool.BuiltinDefinitions()); err != nil {
-		slog.Error("register_builtins", "err", err)
-		os.Exit(1)
 	}
 
 	// 阶段 5：MCP Manager + etcd 目录 watch（动态 Attach/Detach，无需重启 Engine）
@@ -156,19 +154,38 @@ func main() {
 
 	var runs runstore.Store = runstore.NewMemoryStore()
 	var invStore toolinv.Store = toolinv.NewMemoryStore()
+	var ragStore rag.Store = rag.NewMemoryStore()
 	if cfg.PostgresDSN != "" {
 		pgCtx, pgCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		if pg, err := runstore.NewPostgresStore(pgCtx, cfg.PostgresDSN); err == nil {
 			runs = pg
 			invStore = toolinv.NewPostgresStoreFromPool(pg.Pool())
+			ragStore = rag.NewPostgresStore(pg.Pool())
 			slog.Info("run_store", "mode", "postgres")
 			slog.Info("toolinv_store", "mode", "postgres")
+			slog.Info("rag_store", "mode", "postgres")
 			defer pg.Close()
 		} else {
 			slog.Warn("run_store", "mode", "memory", "postgres_err", err)
 			slog.Warn("toolinv_store", "mode", "memory", "hint", "与 run_store 一并降级")
+			slog.Warn("rag_store", "mode", "memory", "hint", "无 PG 时 rag_search 为空库")
 		}
 		pgCancel()
+	}
+
+	var ragEmbed rag.Embedder
+	if cfg.EmbedAPIKey != "" && cfg.EmbedBaseURL != "" {
+		ragEmbed = rag.NewOpenAIEmbedder(cfg.EmbedBaseURL, cfg.EmbedAPIKey, cfg.EmbedModel, cfg.EmbedDims)
+		slog.Info("rag_embedder", "mode", "openai", "model", cfg.EmbedModel, "dims", cfg.EmbedDims)
+	} else {
+		ragEmbed = rag.NewMockEmbedder(cfg.EmbedDims)
+		slog.Warn("rag_embedder", "mode", "mock", "dims", cfg.EmbedDims,
+			"hint", "未配置 EMBED_API_KEY/EMBED_BASE_URL，查询向量为 Mock（仅联调）")
+	}
+	builtinHandlers["rag_search"] = builtin.NewRAGSearch(&rag.Service{Store: ragStore, Embedder: ragEmbed})
+	if err := registry.RegisterBuiltins(builtinHandlers, tool.BuiltinDefinitions()); err != nil {
+		slog.Error("register_builtins", "err", err)
+		os.Exit(1)
 	}
 
 	var toolDedup toolinv.Deduper
