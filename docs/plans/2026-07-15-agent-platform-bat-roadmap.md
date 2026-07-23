@@ -14,7 +14,7 @@
 
 - 当前阶段：阶段 7——Supervisor-Worker（待开始；等阶段 6 PR 合入）
 - 当前状态：阶段 6 RAG 代码与自动化测试完成（`feat/stage-6-rag`），见 `docs/reports/stage-6-baseline.md`；夹具说明见 `docs/reports/stage-6-rag-eval-fixture.md`
-- 已完成阶段：阶段 0（PR #1）；阶段 1（PR #10）；阶段 2（PR #13）；阶段 3（PR #14）；阶段 4（PR #15 + #16）；阶段 5（PR #18）；阶段 6——RAG MVP（PR 待合入）
+- 已完成阶段：阶段 0（PR #1）；阶段 1（PR #10）；阶段 2（PR #13）；阶段 3（PR #14）；阶段 4（PR #15 + #16）；阶段 5（PR #18）；阶段 6——RAG MVP（PR [#19](https://github.com/kiki3231/aegis-agent-platform/pull/19)，待合入）
 - 阶段 6 交付：`agent-ingest`；Inbox/Outbox；Markdown 切片；Embedding→pgvector；`rag_search`（RRF+citation）；100 条评估夹具
 - 阶段 6 缺口（仍未宣称）：PDF/Word；Admin→Kafka；Compose ingest；10 万 chunk p95；生产 Recall@5≥0.80；30s RTO / 500 并发
 - 下一步：合入阶段 6 后创建 `feat/stage-7-supervisor`

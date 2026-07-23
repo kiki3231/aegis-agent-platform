@@ -5,7 +5,7 @@
 **保存日期：** 2026-07-24  
 **仓库：** https://github.com/kiki3231/aegis-agent-platform（私有）  
 **本地路径：** `E:\工作相关\项目\project1-agent`  
-**阶段 6：** `feat/stage-6-rag` → PR（合入后以 squash commit 为准；见 `docs/reports/stage-6-baseline.md`）
+**阶段 6：** PR [#19](https://github.com/kiki3231/aegis-agent-platform/pull/19)（见 `docs/reports/stage-6-baseline.md`；合入 main 后以 squash commit 为准）
 
 ---
 
