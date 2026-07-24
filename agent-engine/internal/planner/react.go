@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -40,8 +41,10 @@ type Options struct {
 }
 
 // TokenBudget 跨 Agent 共享的 token 预算（supervisor 场景硬约束）
+// TokenBudget 跨 Agent 共享的 token 预算（supervisor 场景硬约束；并发安全）。
 type TokenBudget struct {
 	Limit int
+	mu    sync.Mutex
 	used  int
 }
 
@@ -49,8 +52,30 @@ func (b *TokenBudget) Add(n int) (exceeded bool) {
 	if b == nil {
 		return false
 	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	b.used += n
 	return b.Limit > 0 && b.used > b.Limit
+}
+
+// Used 返回已消耗 token（测试与观测用）。
+func (b *TokenBudget) Used() int {
+	if b == nil {
+		return 0
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.used
+}
+
+// Exceeded 是否已超限。
+func (b *TokenBudget) Exceeded() bool {
+	if b == nil || b.Limit <= 0 {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.used > b.Limit
 }
 
 // FinalResult ReAct 循环结束产物

@@ -10,6 +10,7 @@ public class CreateAgentRequest {
     private String[] mcpServers;
     private String mode;
     private Integer maxIterations;
+    private WorkerRefRequest[] workers;
 
     public String getName() { return name; }
     public void setName(String name) { this.name = name; }
@@ -29,4 +30,7 @@ public class CreateAgentRequest {
     public void setMode(String mode) { this.mode = mode; }
     public Integer getMaxIterations() { return maxIterations; }
     public void setMaxIterations(Integer maxIterations) { this.maxIterations = maxIterations; }
+    public WorkerRefRequest[] getWorkers() { return workers; }
+    public void setWorkers(WorkerRefRequest[] workers) { this.workers = workers; }
 }
+

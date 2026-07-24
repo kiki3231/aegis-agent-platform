@@ -112,6 +112,8 @@ curl.exe -X POST http://localhost:8080/api/v1/agents/1/publish `
 
 打开调试页，输入 Agent ID `1`，发送“帮我算 (2+3)*4”。
 
+阶段 7 Supervisor 演示（运维助手 / 竞品调研）见 [`docs/demos/stage-7-supervisor.md`](docs/demos/stage-7-supervisor.md)，种子：`data/seed-stage7-supervisor.sql`。
+
 ## 本地验证
 
 ```powershell

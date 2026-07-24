@@ -1,5 +1,6 @@
 -- 演示数据：创建一个可对话的 Agent（在 init.sql 执行后运行）
 -- 用法：psql -h localhost -p 5433 -U agent -d agent_platform -f data/seed-demo.sql
+-- Supervisor 演示另见：data/seed-stage7-supervisor.sql
 
 INSERT INTO agents (id, name) VALUES (1, 'demo')
 ON CONFLICT (name) DO NOTHING;

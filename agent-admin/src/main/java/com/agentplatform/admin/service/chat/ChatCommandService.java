@@ -7,9 +7,12 @@ import com.agentplatform.admin.entity.SessionEntity;
 import com.agentplatform.admin.grpc.AgentDefinition;
 import com.agentplatform.admin.grpc.AgentRequest;
 import com.agentplatform.admin.grpc.HistoryMessage;
+import com.agentplatform.admin.grpc.WorkerRef;
 import com.agentplatform.admin.repository.MessageRepository;
 import com.agentplatform.admin.repository.SessionRepository;
 import com.agentplatform.admin.service.AgentService;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -34,6 +37,7 @@ public class ChatCommandService {
     private final AgentService agentService;
     private final StringRedisTemplate redis;
     private final long lockTtlSeconds;
+    private final ObjectMapper mapper = new ObjectMapper();
 
     public ChatCommandService(SessionRepository sessionRepo,
                               MessageRepository messageRepo,
@@ -157,11 +161,11 @@ public class ChatCommandService {
 
     private AgentDefinition toProtoDefinition(AgentVersionEntity v) {
         AgentDefinition.Builder b = AgentDefinition.newBuilder()
-                .setSystemPrompt(v.getSystemPrompt())
-                .setModel(v.getModel())
-                .setTemperature(v.getTemperature())
-                .setMode(v.getMode())
-                .setMaxIterations(v.getMaxIterations());
+                .setSystemPrompt(v.getSystemPrompt() != null ? v.getSystemPrompt() : "")
+                .setModel(v.getModel() != null ? v.getModel() : "")
+                .setTemperature(v.getTemperature() != null ? v.getTemperature() : 0.7)
+                .setMode(v.getMode() != null ? v.getMode() : "single")
+                .setMaxIterations(v.getMaxIterations() != null ? v.getMaxIterations() : 10);
         if (v.getToolIds() != null) {
             for (Long id : v.getToolIds()) {
                 if (id != null) b.addToolIds(id);
@@ -177,7 +181,123 @@ public class ChatCommandService {
                 if (s != null) b.addMcpServers(s);
             }
         }
+        for (WorkerRef w : parseWorkers(v.getWorkers())) {
+            b.addWorkers(w);
+        }
         return b.build();
+    }
+
+    /** 将版本表中的 workers JSON 转为 proto（含嵌套 definition 快照）。 */
+    List<WorkerRef> parseWorkers(String workersJson) {
+        List<WorkerRef> out = new ArrayList<>();
+        if (workersJson == null || workersJson.isBlank()) {
+            return out;
+        }
+        try {
+            JsonNode root = mapper.readTree(workersJson);
+            if (!root.isArray()) {
+                log.warn("workers_json_not_array");
+                return out;
+            }
+            for (JsonNode item : root) {
+                if (item == null || item.isNull() || !item.isObject()) {
+                    continue;
+                }
+                WorkerRef.Builder wb = WorkerRef.newBuilder();
+                String name = text(item, "name");
+                if (name == null || name.isBlank()) {
+                    continue;
+                }
+                wb.setName(name);
+                String desc = text(item, "description");
+                if (desc != null) {
+                    wb.setDescription(desc);
+                }
+                String agentId = text(item, "agent_id");
+                if (agentId == null) {
+                    agentId = text(item, "agentId");
+                }
+                if (agentId != null) {
+                    wb.setAgentId(agentId);
+                }
+                int ver = intVal(item, "agent_version", intVal(item, "agentVersion", 0));
+                if (ver > 0) {
+                    wb.setAgentVersion(ver);
+                }
+                JsonNode def = item.get("definition");
+                if (def != null && def.isObject()) {
+                    wb.setDefinition(jsonToAgentDefinition(def));
+                }
+                out.add(wb.build());
+            }
+        } catch (Exception e) {
+            log.warn("workers_parse_failed err={}", e.toString());
+        }
+        return out;
+    }
+
+    private AgentDefinition jsonToAgentDefinition(JsonNode n) {
+        AgentDefinition.Builder b = AgentDefinition.newBuilder()
+                .setSystemPrompt(textOr(n, "system_prompt", textOr(n, "systemPrompt", "")))
+                .setModel(textOr(n, "model", ""))
+                .setTemperature(doubleVal(n, "temperature", 0.7))
+                .setMode("single") // Worker 禁止再委派
+                .setMaxIterations(intVal(n, "max_iterations", intVal(n, "maxIterations", 10)));
+        addLongs(b, first(n, "tool_ids", "toolIds"), true);
+        addLongs(b, first(n, "kb_ids", "kbIds"), false);
+        JsonNode mcps = first(n, "mcp_servers", "mcpServers");
+        if (mcps != null && mcps.isArray()) {
+            for (JsonNode s : mcps) {
+                if (s != null && s.isTextual()) {
+                    b.addMcpServers(s.asText());
+                }
+            }
+        }
+        // 故意不解析嵌套 workers —— 单层委派
+        return b.build();
+    }
+
+    private void addLongs(AgentDefinition.Builder b, JsonNode arr, boolean toolIds) {
+        if (arr == null || !arr.isArray()) {
+            return;
+        }
+        for (JsonNode x : arr) {
+            if (x != null && x.isNumber()) {
+                if (toolIds) {
+                    b.addToolIds(x.asLong());
+                } else {
+                    b.addKbIds(x.asLong());
+                }
+            }
+        }
+    }
+
+    private static JsonNode first(JsonNode n, String a, String b) {
+        JsonNode x = n.get(a);
+        if (x != null && !x.isNull()) {
+            return x;
+        }
+        return n.get(b);
+    }
+
+    private static String text(JsonNode n, String field) {
+        JsonNode v = n.get(field);
+        return v == null || v.isNull() ? null : v.asText();
+    }
+
+    private static String textOr(JsonNode n, String field, String def) {
+        String t = text(n, field);
+        return t == null ? def : t;
+    }
+
+    private static int intVal(JsonNode n, String field, int def) {
+        JsonNode v = n.get(field);
+        return v == null || v.isNull() || !v.isNumber() ? def : v.asInt();
+    }
+
+    private static double doubleVal(JsonNode n, String field, double def) {
+        JsonNode v = n.get(field);
+        return v == null || v.isNull() || !v.isNumber() ? def : v.asDouble();
     }
 
     private void saveMessage(String sessionId, String role, String content,
