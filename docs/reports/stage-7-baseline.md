@@ -4,7 +4,7 @@
 
 **验证平台：** Windows 11 / PowerShell
 
-**阶段分支：** `feat/stage-7-supervisor`（PR 编号见合入后回填）
+**阶段分支：** `feat/stage-7-supervisor` → PR [#20](https://github.com/kiki3231/aegis-agent-platform/pull/20)
 
 **工作树：** `.worktrees/phase-7-supervisor`
 

@@ -5,7 +5,7 @@
 **保存日期：** 2026-07-25  
 **仓库：** https://github.com/kiki3231/aegis-agent-platform（私有）  
 **本地路径：** `E:\工作相关\项目\project1-agent`  
-**阶段 7：** 见 `docs/reports/stage-7-baseline.md`（合入 main 后以 squash commit / PR 编号为准）
+**阶段 7：** PR [#20](https://github.com/kiki3231/aegis-agent-platform/pull/20)（见 `docs/reports/stage-7-baseline.md`；合入 main 后以 squash commit 为准）
 
 ---
 
