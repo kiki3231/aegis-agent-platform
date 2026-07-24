@@ -42,9 +42,11 @@ type Config struct {
 	ToolTimeout       time.Duration // 单工具默认超时
 	ConfirmTimeout    time.Duration // 危险工具人工确认等待超时
 
-	MaxIterations   int     // ReAct 循环默认上限
-	ContextBudget   int     // 上下文 token 预算
-	TokenBudgetRate float64 // 触发压缩的预算占比
+	MaxIterations        int     // ReAct 循环默认上限
+	ContextBudget        int     // 上下文 token 预算
+	TokenBudgetRate      float64 // 触发压缩的预算占比
+	SupervisorTokenLimit int     // Supervisor 共享 token 硬限；<=0 仅跟踪
+	MaxConcurrentWorkers int     // Supervisor 最大并发 Worker；<=0 默认 3
 
 	// 四级限流（全局/用户/Agent/模型）；关闭时 Nop。Redis 不可用且启用时 fail-closed。
 	RateLimitEnabled bool
@@ -91,9 +93,11 @@ func Load() *Config {
 		ToolTimeout:       getDuration("TOOL_TIMEOUT", 10*time.Second),
 		ConfirmTimeout:    getDuration("CONFIRM_TIMEOUT", 60*time.Second),
 
-		MaxIterations:   getInt("MAX_ITERATIONS", 10),
-		ContextBudget:   getInt("CONTEXT_BUDGET", 24000),
-		TokenBudgetRate: 0.7,
+		MaxIterations:        getInt("MAX_ITERATIONS", 10),
+		ContextBudget:        getInt("CONTEXT_BUDGET", 24000),
+		TokenBudgetRate:      0.7,
+		SupervisorTokenLimit: getInt("SUPERVISOR_TOKEN_LIMIT", 100000),
+		MaxConcurrentWorkers: getInt("MAX_CONCURRENT_WORKERS", 3),
 
 		RateLimitEnabled: getEnv("RATE_LIMIT_ENABLED", "true") == "true",
 		RateLimitGlobal:  getInt("RATE_LIMIT_GLOBAL", 100),

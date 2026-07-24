@@ -12,23 +12,22 @@
 
 ## 执行检查点
 
-- 当前阶段：阶段 7——Supervisor-Worker（待开始；等阶段 6 PR 合入）
-- 当前状态：阶段 6 RAG 代码与自动化测试完成（`feat/stage-6-rag`），见 `docs/reports/stage-6-baseline.md`；夹具说明见 `docs/reports/stage-6-rag-eval-fixture.md`
-- 已完成阶段：阶段 0（PR #1）；阶段 1（PR #10）；阶段 2（PR #13）；阶段 3（PR #14）；阶段 4（PR #15 + #16）；阶段 5（PR #18）；阶段 6——RAG MVP（PR [#19](https://github.com/kiki3231/aegis-agent-platform/pull/19)，待合入）
-- 阶段 6 交付：`agent-ingest`；Inbox/Outbox；Markdown 切片；Embedding→pgvector；`rag_search`（RRF+citation）；100 条评估夹具
-- 阶段 6 缺口（仍未宣称）：PDF/Word；Admin→Kafka；Compose ingest；10 万 chunk p95；生产 Recall@5≥0.80；30s RTO / 500 并发
-- 下一步：合入阶段 6 后创建 `feat/stage-7-supervisor`
-- 交接：`docs/handoff/CONTINUE-STAGE-7.md`
-- 最后更新：2026-07-24（阶段 6 baseline + 进入阶段 7 交接）
+- 当前阶段：阶段 8——系统验证与部署（待开始；等阶段 7 PR 合入）
+- 当前状态：阶段 7 Supervisor-Worker 代码与自动化测试完成（`feat/stage-7-supervisor`），见 `docs/reports/stage-7-baseline.md`；演示见 `docs/demos/stage-7-supervisor.md`
+- 已完成阶段：阶段 0（PR #1）；阶段 1（PR #10）；阶段 2（PR #13）；阶段 3（PR #14）；阶段 4（PR #15 + #16）；阶段 5（PR #18）；阶段 6（PR #19）；阶段 7——Supervisor-Worker（PR [#20](https://github.com/kiki3231/aegis-agent-platform/pull/20)，待合入）
+- 阶段 7 交付：`delegate_to_*`；单层委派；token/超时/并发骨架；发布冻结 Worker；结构化 observation；运维/竞品演示种子
+- 阶段 7 缺口（仍未宣称）：真实 LLM E2E 出词非强制；30s RTO / 500 并发 / 检索 p95 / 生产 Recall@5
+- 下一步：合入阶段 7 后创建 `feat/stage-8-validation`
+- 交接：`docs/handoff/CONTINUE-STAGE-8.md`
+- 最后更新：2026-07-25（阶段 7 baseline + PR #20 + 进入阶段 8 交接）
 
 ## 事实基线
 
-当前仓库约完成目标的 65%–70%：
+当前仓库约完成目标的 75%–80%：
 
-- 已完成：自研 ReAct（显式步骤）、工具并发、循环检测、上下文压缩、gRPC Streaming、Java SSE、Agent CRUD、etcd HTTP 工具注册、run 持久化、lease/fencing、checkpoint、SSE 续传、双 Engine Compose、工具审计状态机、幂等骨架、Outbox、etcd watch 加固、HTTP SSRF 基线、JWT/RBAC、可选 gRPC TLS、LLM 熔断、四级限流、有界队列、OTel/Tempo/Grafana 本机闭环、**官方 MCP SDK + stdio/Streamable HTTP + 动态目录 + 熔断**。
-- 部分完成：危险操作确认；gRPC TLS 默认关闭；限流 user 维用 session。
-- 尚未完成：RAG 生产评估与压测、多 Agent Supervisor、故障演练计时。
-- 部分完成（阶段 6）：入库 + Embedding + 混合检索 + **固定评估夹具**（生产 Recall/p95 未测）。
+- 已完成：自研 ReAct（显式步骤）、工具并发、循环检测、上下文压缩、gRPC Streaming、Java SSE、Agent CRUD、etcd HTTP 工具注册、run 持久化、lease/fencing、checkpoint、SSE 续传、双 Engine Compose、工具审计状态机、幂等骨架、Outbox、etcd watch 加固、HTTP SSRF 基线、JWT/RBAC、可选 gRPC TLS、LLM 熔断、四级限流、有界队列、OTel/Tempo/Grafana 本机闭环、官方 MCP SDK + stdio/Streamable HTTP + 动态目录 + 熔断、**RAG 入库/检索 MVP + 评估夹具**、**Supervisor-Worker 单层委派与预算骨架**。
+- 部分完成：危险操作确认；gRPC TLS 默认关闭；限流 user 维用 session；RAG 生产 Recall/p95 未测。
+- 尚未完成：系统级压测与故障演练计时、K8s 发布与备份恢复演练、面试材料收尾。
 
 关键约束：
 
@@ -36,6 +35,7 @@
 - MCP 使用官方 Go SDK；stdio 用于本地进程，Streamable HTTP 用于远程服务。
 - 请求和事件采用 at-least-once 语义，通过幂等键和事件序号去重。
 - 不承诺无法控制的 exactly-once；副作用结果不确定时进入人工对账。
+- Worker 禁止再委派；Redis 故障 fail-closed；UNKNOWN 禁止盲目重试。
 - “500 并发”是压测目标，简历只写最终实测数据。
 
 ## 目标架构

@@ -203,7 +203,14 @@ func main() {
 	ctxMgr := planner.NewContextManager(cfg.ContextBudget, cfg.TokenBudgetRate, resultStore)
 	confirmHub := planner.NewConfirmHub()
 	loop := planner.NewReactLoop(llmClient, executor, ctxMgr, confirmHub)
-	runner := agentrt.NewRunner(registry, loop, cfg.LLMModel, cfg.AgentTimeout, cfg.ConfirmTimeout)
+	runner := agentrt.NewRunnerWith(registry, loop, agentrt.RunnerOptions{
+		DefaultModel:         cfg.LLMModel,
+		AgentTimeout:         cfg.AgentTimeout,
+		MultiAgentTimeout:    cfg.MultiAgentTimeout,
+		ConfirmTimeout:       cfg.ConfirmTimeout,
+		TokenBudgetLimit:     cfg.SupervisorTokenLimit,
+		MaxConcurrentWorkers: cfg.MaxConcurrentWorkers,
+	})
 	sessions := agentrt.NewSessionManager()
 
 	gate := health.NewGate(leaseMgr)

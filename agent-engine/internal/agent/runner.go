@@ -30,22 +30,61 @@ type WorkerDef struct {
 	Definition  *Definition
 }
 
-// Runner 单 Agent 运行时：解析工具集 -> 建立超时边界 -> 跑 ReAct 循环。
+// RunnerOptions 构造 Runner 的超时与预算骨架配置。
+type RunnerOptions struct {
+	DefaultModel         string
+	AgentTimeout         time.Duration // 单 Agent / Worker 超时
+	MultiAgentTimeout    time.Duration // Supervisor 总超时
+	ConfirmTimeout       time.Duration
+	TokenBudgetLimit     int // Supervisor 共享 token 硬限；<=0 仅跟踪不截断
+	MaxConcurrentWorkers int // <=0 默认 3
+}
+
+// Runner 运行时：解析工具集 -> Supervisor 注入 delegate_to_* -> 超时边界 -> ReAct。
 type Runner struct {
-	registry       *tool.Registry
-	loop           *planner.ReactLoop
-	defaultModel   string
-	agentTimeout   time.Duration
-	confirmTimeout time.Duration
+	registry             *tool.Registry
+	loop                 *planner.ReactLoop
+	defaultModel         string
+	agentTimeout         time.Duration
+	multiAgentTimeout    time.Duration
+	confirmTimeout       time.Duration
+	tokenBudgetLimit     int
+	maxConcurrentWorkers int
 }
 
 func NewRunner(registry *tool.Registry, loop *planner.ReactLoop, defaultModel string, agentTimeout, confirmTimeout time.Duration) *Runner {
+	return NewRunnerWith(registry, loop, RunnerOptions{
+		DefaultModel:   defaultModel,
+		AgentTimeout:   agentTimeout,
+		ConfirmTimeout: confirmTimeout,
+	})
+}
+
+func NewRunnerWith(registry *tool.Registry, loop *planner.ReactLoop, opts RunnerOptions) *Runner {
+	multi := opts.MultiAgentTimeout
+	if multi <= 0 {
+		multi = 2 * opts.AgentTimeout
+		if multi <= 0 {
+			multi = 120 * time.Second
+		}
+	}
+	maxW := opts.MaxConcurrentWorkers
+	if maxW <= 0 {
+		maxW = 3
+	}
+	agentTO := opts.AgentTimeout
+	if agentTO <= 0 {
+		agentTO = 60 * time.Second
+	}
 	return &Runner{
-		registry:       registry,
-		loop:           loop,
-		defaultModel:   defaultModel,
-		agentTimeout:   agentTimeout,
-		confirmTimeout: confirmTimeout,
+		registry:             registry,
+		loop:                 loop,
+		defaultModel:         opts.DefaultModel,
+		agentTimeout:         agentTO,
+		multiAgentTimeout:    multi,
+		confirmTimeout:       opts.ConfirmTimeout,
+		tokenBudgetLimit:     opts.TokenBudgetLimit,
+		maxConcurrentWorkers: maxW,
 	}
 }
 
@@ -54,31 +93,92 @@ type RunExtras struct {
 	Checkpoints  planner.CheckpointSink
 	Resume       *planner.ResumeState
 	FencingToken int64
-	RunID        string // 阶段 3：工具审计关联 agent_runs.id
+	RunID        string
 }
 
-// Run 执行单 Agent 会话轮次。
-// budget 为多 Agent 共享 token 预算（单 Agent 传 nil）；agentName 用于事件来源标识。
+// Run 执行一次会话轮次。Supervisor 模式自动注入 delegate_to_*，并施加总超时/token/并发骨架。
+// budget 若非 nil 则复用（测试可注入）；否则 Supervisor 自行创建共享预算。
 func (r *Runner) Run(ctx context.Context, sessionID, agentName string, def *Definition, history []llm.Message, userMessage string, budget *planner.TokenBudget, emitter planner.Emitter, extras *RunExtras) (*planner.FinalResult, error) {
-	// 单 Agent 超时边界（父 ctx 可能是多 Agent 全局 120s 或 gRPC stream ctx）
-	runCtx, cancel := context.WithTimeout(ctx, r.agentTimeout)
+	allowDelegate := IsSupervisor(def)
+	var limits *Limits
+	if allowDelegate {
+		if budget != nil {
+			limits = &Limits{
+				TokenBudget:          budget,
+				MaxConcurrentWorkers: r.maxConcurrentWorkers,
+				workerSem:            make(chan struct{}, r.maxConcurrentWorkers),
+			}
+		} else {
+			limits = NewLimits(r.tokenBudgetLimit, r.maxConcurrentWorkers)
+			budget = limits.TokenBudget
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = withDeadline(ctx, r.multiAgentTimeout)
+		defer cancel()
+	}
+	return r.runOnce(ctx, sessionID, agentName, def, history, userMessage, budget, limits, emitter, extras, allowDelegate)
+}
+
+func (r *Runner) runOnce(
+	ctx context.Context,
+	sessionID, agentName string,
+	def *Definition,
+	history []llm.Message,
+	userMessage string,
+	budget *planner.TokenBudget,
+	limits *Limits,
+	emitter planner.Emitter,
+	extras *RunExtras,
+	allowDelegate bool,
+) (*planner.FinalResult, error) {
+	// Supervisor 顶层已在 Run 叠加 MultiAgentTimeout；此处不再用更短的 AgentTimeout 截断。
+	// 单 Agent / Worker 则施加 AgentTimeout（受父 ctx deadline 约束，取较早者）。
+	runCtx := ctx
+	cancel := func() {}
+	if !allowDelegate {
+		runCtx, cancel = withDeadline(ctx, r.agentTimeout)
+	}
 	defer cancel()
 
-	model := def.Model
+	model := ""
+	if def != nil {
+		model = def.Model
+	}
 	if model == "" {
 		model = r.defaultModel
 	}
 
-	tools := r.registry.Resolve(def.ToolIDs, def.McpServers, def.KbIDs)
-	runCtx = rag.WithKBIDs(runCtx, def.KbIDs)
+	var toolIDs []int64
+	var mcpServers []string
+	var kbIDs []int64
+	var systemPrompt string
+	var temperature float64
+	var maxIter int
+	var workers []WorkerDef
+	if def != nil {
+		toolIDs = def.ToolIDs
+		mcpServers = def.McpServers
+		kbIDs = def.KbIDs
+		systemPrompt = def.SystemPrompt
+		temperature = def.Temperature
+		maxIter = def.MaxIterations
+		workers = def.Workers
+	}
+
+	tools := r.registry.Resolve(toolIDs, mcpServers, kbIDs)
+	runCtx = rag.WithKBIDs(runCtx, kbIDs)
+
+	if allowDelegate {
+		tools = append(tools, r.buildDelegateTools(sessionID, workers, limits, emitter, extras, true)...)
+	}
 
 	opts := planner.Options{
 		SessionID:      sessionID,
 		AgentName:      agentName,
 		Model:          model,
-		Temperature:    def.Temperature,
-		SystemPrompt:   def.SystemPrompt,
-		MaxIterations:  def.MaxIterations,
+		Temperature:    temperature,
+		SystemPrompt:   systemPrompt,
+		MaxIterations:  maxIter,
 		ConfirmTimeout: r.confirmTimeout,
 		TokenBudget:    budget,
 	}
