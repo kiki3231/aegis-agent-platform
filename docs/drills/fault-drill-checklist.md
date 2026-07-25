@@ -1,0 +1,79 @@
+# 故障演练清单（阶段 8）
+
+> 目的：用可复现步骤证明可靠性语义，而不是宣称未实测数字。  
+> 约束：Redis fail-closed；at-least-once；UNKNOWN 禁止盲目重试；不承诺 exactly-once。
+
+**状态图例：** `自动化` = 仓库内可重复执行；`半自动` = 脚本 + 人工观察；`手动` = 需人工操作与记录。
+
+---
+
+## 总览
+
+| ID | 场景 | 期望 | 自动化层级 | 证据落点 |
+| --- | --- | --- | --- | --- |
+| D1 | Redis 中断 / 不可用 | Chat 拒绝执行（`LEASE_UNAVAILABLE`），不启动无锁 ReAct | **自动化** | `go test`：`TestChatContractRedisFailClosed`、`TestRedisUnavailableFailClosed`；脚本 `scripts/drills/redis-interrupt.ps1` |
+| D2 | 单 Engine 进程宕机（双实例 + Envoy） | 新请求仍可由存活实例服务；进行中 run 可按租约/恢复路径接管 | **半自动** | `scripts/drills/engine-failover.ps1` + 人工记时（**勿写未实测 30s RTO**） |
+| D3 | etcd compaction / watch 中断 | 目录可重新同步，不静默丢工具 | 手动（后续批） | 阶段 3 watcher 单测 + 本机 compose 观察 |
+| D4 | LLM 429 / 熔断 | 快速失败或熔断打开，不拖垮租约续约 | 手动 / 组件单测已有 | `llm/resilient_test.go` |
+| D5 | 网络抖动（Admin↔Engine） | SSE 可用 `Last-Event-ID` 续传；事件 at-least-once 可去重 | 契约单测 + 手动 | gRPC/SSE 契约测；浏览器/curl 续传 |
+| D6 | PostgreSQL 不可用 | 创建 run / 追加事件失败有明确错误；不假装成功 | 手动（后续批） | 运维记录 |
+| D7 | 备份恢复 | 库可恢复且 run 事件一致 | 手动（后续批，含 runbook） | 阶段 8 后续任务 |
+
+---
+
+## 可自动化子集（本批落地）
+
+### D1 Redis 中断（自动化）
+
+**契约层（默认 CI）：**
+
+```powershell
+cd agent-engine
+go test ./internal/server/ -run TestChatContractRedisFailClosed -count=1
+go test ./internal/lease/ -run TestRedisUnavailableFailClosed -count=1
+```
+
+期望：ERROR 载荷 `code=LEASE_UNAVAILABLE`，且不调用 LLM。
+
+**Compose 层（半自动脚本）：**
+
+```powershell
+# 需已 docker compose up；会 stop redis 再探测 Chat/健康
+.\scripts\drills\redis-interrupt.ps1
+```
+
+记录项：探测时间、返回码/错误体、是否出现无锁执行迹象（不应有）。
+
+### D2 Engine 宕机（半自动）
+
+前置：`deploy/docker-compose.yml` 双 Engine + Envoy 已启动。
+
+```powershell
+.\scripts\drills\engine-failover.ps1
+```
+
+脚本会 stop 一个 engine 容器并对 Envoy/存活实例发探测请求。  
+**计时 RTO 仅当次实测填写**；未完整计时前禁止写入简历「30s RTO」。
+
+---
+
+## 明确未完成（禁止宣称）
+
+- 未实测 kill-owner 后端到端 **30s RTO**
+- 未实测 **500 并发**、检索 **p95**、生产 **Recall@5**
+- etcd compaction / PG 备份恢复 / 正式 K8s 滚动演练：后续批次
+
+---
+
+## 演练记录模板
+
+```text
+日期：
+场景 ID：
+环境：Compose / 其他
+步骤摘要：
+观测（日志/指标/客户端错误）：
+是否符合期望：是 / 否
+实测数字（仅填写当次测量）：
+遗留问题：
+```

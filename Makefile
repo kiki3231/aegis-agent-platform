@@ -27,7 +27,7 @@ up:
 down:
 	docker compose -f deploy/docker-compose.yml down
 
-.PHONY: test test-go test-java verify
+.PHONY: test test-go test-java test-integration verify
 test: test-go test-java
 
 test-go:
@@ -36,6 +36,10 @@ test-go:
 
 test-java:
 	cd agent-admin && mvn --batch-mode --no-transfer-progress test
+
+# Postgres Testcontainers 等；需本机 Docker。默认 CI 不跑。
+test-integration:
+	cd agent-engine && go test -tags=integration ./internal/runstore/ -count=1 -v
 
 verify:
 	cd agent-engine && gofmt -l . && go vet ./... && go test ./...

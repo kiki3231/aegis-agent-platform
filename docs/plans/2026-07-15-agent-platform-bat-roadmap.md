@@ -12,14 +12,14 @@
 
 ## 执行检查点
 
-- 当前阶段：阶段 8——系统验证与部署（待开始；等阶段 7 PR 合入）
-- 当前状态：阶段 7 Supervisor-Worker 代码与自动化测试完成（`feat/stage-7-supervisor`），见 `docs/reports/stage-7-baseline.md`；演示见 `docs/demos/stage-7-supervisor.md`
-- 已完成阶段：阶段 0（PR #1）；阶段 1（PR #10）；阶段 2（PR #13）；阶段 3（PR #14）；阶段 4（PR #15 + #16）；阶段 5（PR #18）；阶段 6（PR #19）；阶段 7——Supervisor-Worker（PR [#20](https://github.com/kiki3231/aegis-agent-platform/pull/20)，待合入）
-- 阶段 7 交付：`delegate_to_*`；单层委派；token/超时/并发骨架；发布冻结 Worker；结构化 observation；运维/竞品演示种子
-- 阶段 7 缺口（仍未宣称）：真实 LLM E2E 出词非强制；30s RTO / 500 并发 / 检索 p95 / 生产 Recall@5
-- 下一步：合入阶段 7 后创建 `feat/stage-8-validation`
+- 当前阶段：阶段 8——系统验证与部署（第一批进行中，待审查）
+- 当前状态：阶段 7 已合入 main（PR [#20](https://github.com/kiki3231/aegis-agent-platform/pull/20)）；阶段 8 第一批在 `feat/stage-8-validation`，见 `docs/reports/stage-8-batch-1-notes.md`
+- 已完成阶段：阶段 0（PR #1）；阶段 1（PR #10）；阶段 2（PR #13）；阶段 3（PR #14）；阶段 4（PR #15 + #16）；阶段 5（PR #18）；阶段 6（PR #19）；阶段 7——Supervisor-Worker（PR #20）
+- 阶段 8 第一批：gRPC/SSE 契约测、Postgres Testcontainers（integration tag）、故障演练清单+可自动化子集、50 并发压测脚手架
+- 阶段 8 未做（后续批 / 禁止宣称）：K8s、PG 备份恢复、未实测 30s RTO / 500 并发 / 检索 p95 / 生产 Recall@5
+- 下一步：审查第一批 → 继续阶段 8 后续任务
 - 交接：`docs/handoff/CONTINUE-STAGE-8.md`
-- 最后更新：2026-07-25（阶段 7 baseline + PR #20 + 进入阶段 8 交接）
+- 最后更新：2026-07-26（阶段 8 第一批审查点）
 
 ## 事实基线
 

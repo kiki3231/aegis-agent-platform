@@ -24,13 +24,22 @@ public class ChatSseRelay {
             SseEmitter.SseEventBuilder sse = SseEmitter.event()
                     .name(eventTypeName(event.getType()))
                     .data(event.getData(), MediaType.APPLICATION_JSON);
-            if (event.getEventSeq() > 0) {
-                sse.id(Long.toString(event.getEventSeq()));
+            String sseId = sseIdForEventSeq(event.getEventSeq());
+            if (sseId != null) {
+                sse.id(sseId);
             }
             emitter.send(sse);
         } catch (Exception e) {
             log.warn("sse_send_failed", e);
         }
+    }
+
+    /**
+     * SSE id 与 gRPC event_seq 对齐，供 Last-Event-ID / resume_from_seq 续传。
+     * event_seq &lt;= 0 时不写 id（避免客户端误续传）。
+     */
+    static String sseIdForEventSeq(long eventSeq) {
+        return eventSeq > 0 ? Long.toString(eventSeq) : null;
     }
 
     public void sendSession(SseEmitter emitter, String sessionId) throws Exception {
