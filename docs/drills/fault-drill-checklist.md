@@ -12,12 +12,12 @@
 | ID | 场景 | 期望 | 自动化层级 | 证据落点 |
 | --- | --- | --- | --- | --- |
 | D1 | Redis 中断 / 不可用 | Chat 拒绝执行（`LEASE_UNAVAILABLE`），不启动无锁 ReAct | **自动化** | `go test`：`TestChatContractRedisFailClosed`、`TestRedisUnavailableFailClosed`；脚本 `scripts/drills/redis-interrupt.ps1` |
-| D2 | 单 Engine 进程宕机（双实例 + Envoy） | 新请求仍可由存活实例服务；进行中 run 可按租约/恢复路径接管 | **半自动** | `scripts/drills/engine-failover.ps1` + 人工记时（**勿写未实测 30s RTO**） |
+| D2 | 单 Engine 进程宕机（双实例 + Envoy） | 新请求仍可由存活实例服务；进行中 run 可按租约/恢复路径接管 | **半自动** | `scripts/drills/engine-failover.ps1` → `docs/drills/records/engine-failover-*.md`（**勿写未实测 30s RTO**） |
 | D3 | etcd compaction / watch 中断 | 目录可重新同步，不静默丢工具 | 手动（后续批） | 阶段 3 watcher 单测 + 本机 compose 观察 |
 | D4 | LLM 429 / 熔断 | 快速失败或熔断打开，不拖垮租约续约 | 手动 / 组件单测已有 | `llm/resilient_test.go` |
 | D5 | 网络抖动（Admin↔Engine） | SSE 可用 `Last-Event-ID` 续传；事件 at-least-once 可去重 | 契约单测 + 手动 | gRPC/SSE 契约测；浏览器/curl 续传 |
 | D6 | PostgreSQL 不可用 | 创建 run / 追加事件失败有明确错误；不假装成功 | 手动（后续批） | 运维记录 |
-| D7 | 备份恢复 | 库可恢复且 run 事件一致 | 手动（后续批，含 runbook） | 阶段 8 后续任务 |
+| D7 | 备份恢复 | 逻辑备份可恢复；探针行/表计数一致 | **半自动** | runbook `docs/runbooks/postgres-backup-restore.md`；脚本 `scripts/drills/postgres-backup-restore.ps1` → `docs/drills/records/` |
 
 ---
 
@@ -52,8 +52,21 @@ go test ./internal/lease/ -run TestRedisUnavailableFailClosed -count=1
 .\scripts\drills\engine-failover.ps1
 ```
 
-脚本会 stop 一个 engine 容器并对 Envoy/存活实例发探测请求。  
-**计时 RTO 仅当次实测填写**；未完整计时前禁止写入简历「30s RTO」。
+脚本会 stop 一个 engine，检查存活实例 `/readyz`，并对 Envoy LB（默认 `127.0.0.1:50050`）跑小流量 gRPC Chat 探测，写入 `docs/drills/records/engine-failover-*.md`。  
+**计时仅为脚本墙钟**；未做 kill-owner 端到端计时前禁止写入简历「30s RTO」。
+
+### D7 PostgreSQL 备份恢复（半自动）
+
+```powershell
+.\scripts\drills\postgres-backup-restore.ps1
+```
+
+详见 `docs/runbooks/postgres-backup-restore.md`。记录落入 `docs/drills/records/postgres-backup-restore-*.md`。
+
+### K8s 发布 / 回滚（清单）
+
+见 `deploy/k8s/README.md`（Deployment / Service / PDB / readiness / RollingUpdate）。  
+无可用集群时以 `kubectl kustomize deploy/k8s` 静态校验为准；正式集群滚动演练另记证据。
 
 ---
 
@@ -61,7 +74,7 @@ go test ./internal/lease/ -run TestRedisUnavailableFailClosed -count=1
 
 - 未实测 kill-owner 后端到端 **30s RTO**
 - 未实测 **500 并发**、检索 **p95**、生产 **Recall@5**
-- etcd compaction / PG 备份恢复 / 正式 K8s 滚动演练：后续批次
+- etcd compaction / PG 不可用（D3/D6）与**正式托管集群** K8s 滚动计时：仍可后续补证据
 
 ---
 

@@ -2,6 +2,8 @@
 
 从 **50 并发**阶梯起步。简历与对外材料**只写当次实测**；未跑满不得宣称 500 并发、检索 p95 或生产 Recall@5。
 
+已有实测摘要（若存在）：见 `docs/loadtest/results-YYYYMMDD.md`（例如 `results-20260727.md`）。
+
 ## 工具
 
 ```text

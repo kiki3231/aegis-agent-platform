@@ -1,0 +1,20 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agent-engine-config
+  namespace: aegis
+  labels:
+    app.kubernetes.io/name: agent-engine
+    app.kubernetes.io/part-of: aegis-agent-platform
+data:
+  GRPC_ADDR: ":50051"
+  METRICS_ADDR: ":9091"
+  # 依赖地址按集群内 Service DNS 调整；本地 Kind/minikube 示例值。
+  REDIS_ADDR: "redis.aegis.svc.cluster.local:6379"
+  ETCD_ADDR: "etcd.aegis.svc.cluster.local:2379"
+  OTEL_EXPORTER_OTLP_ENDPOINT: "otel-collector.aegis.svc.cluster.local:4317"
+  OTEL_SERVICE_NAME: "agent-engine"
+  LEASE_TTL: "30s"
+  RATE_LIMIT_ENABLED: "true"
+  # 未配置 LLM_API_KEY 时引擎降级 Mock LLM（联调/演练）。
+  LLM_MODEL: "deepseek-chat"
