@@ -1,0 +1,15 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: agent-engine
+  namespace: aegis
+  labels:
+    app.kubernetes.io/name: agent-engine
+    app.kubernetes.io/part-of: aegis-agent-platform
+spec:
+  # 至少保留 1 个可用 Engine，避免自愿驱逐/节点排水时双副本同时下线。
+  # 与 Deployment replicas=2、maxUnavailable=0 配套：单 Engine 故障/驱逐不影响新请求入口。
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: agent-engine

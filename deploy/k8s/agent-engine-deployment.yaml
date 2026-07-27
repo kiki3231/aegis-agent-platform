@@ -1,0 +1,93 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-engine
+  namespace: aegis
+  labels:
+    app.kubernetes.io/name: agent-engine
+    app.kubernetes.io/part-of: aegis-agent-platform
+    app.kubernetes.io/component: execution
+spec:
+  replicas: 2
+  # 滚动升级：先就绪再缩旧，保证至少 1 个可用副本承接新请求。
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: agent-engine
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: agent-engine
+        app.kubernetes.io/part-of: aegis-agent-platform
+        app.kubernetes.io/component: execution
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9091"
+        prometheus.io/path: "/metrics"
+    spec:
+      # 优雅退出：给租约释放 / 流式收尾留出时间（与 LEASE_TTL 同量级，勿盲目拉长）。
+      terminationGracePeriodSeconds: 45
+      containers:
+        - name: engine
+          image: aegis/agent-engine:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: grpc
+              containerPort: 50051
+              protocol: TCP
+            - name: metrics
+              containerPort: 9091
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: agent-engine-config
+            - secretRef:
+                name: agent-engine-secret
+          env:
+            # 每 Pod 唯一 owner，避免双实例抢同一 lease 标识。
+            - name: ENGINE_OWNER_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: metrics
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "256Mi"
+            limits:
+              cpu: "2"
+              memory: "1Gi"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65532
+            capabilities:
+              drop: ["ALL"]
+      # 滚动时避免全部 Pod 落在同一节点（可选；单节点 Kind 可忽略调度失败）。
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: agent-engine

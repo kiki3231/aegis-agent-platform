@@ -1,0 +1,42 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: agent-engine
+  namespace: aegis
+  labels:
+    app.kubernetes.io/name: agent-engine
+    app.kubernetes.io/part-of: aegis-agent-platform
+spec:
+  type: ClusterIP
+  # gRPC 依赖 HTTP/2；客户端应使用集群内 DNS：agent-engine.aegis.svc.cluster.local:50051
+  # 多副本时由 kube-proxy / 客户端 LB 分流；Compose 演练仍可用 Envoy round-robin。
+  selector:
+    app.kubernetes.io/name: agent-engine
+  ports:
+    - name: grpc
+      port: 50051
+      targetPort: grpc
+      protocol: TCP
+    - name: metrics
+      port: 9091
+      targetPort: metrics
+      protocol: TCP
+---
+# 可选：仅暴露 metrics 给 Prometheus Operator / ServiceMonitor 场景。
+apiVersion: v1
+kind: Service
+metadata:
+  name: agent-engine-metrics
+  namespace: aegis
+  labels:
+    app.kubernetes.io/name: agent-engine
+    app.kubernetes.io/component: metrics
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: agent-engine
+  ports:
+    - name: metrics
+      port: 9091
+      targetPort: metrics
+      protocol: TCP

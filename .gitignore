@@ -49,7 +49,6 @@ worktrees/
 # RAG eval local run artifacts
 agent-engine/testdata/rag_eval/last_run/
 
-
-# RAG eval local run artifacts
-agent-engine/testdata/rag_eval/last_run/
+# Local drill dumps / loadtest JSON blobs (records under docs/ are tracked)
+artifacts/
 
