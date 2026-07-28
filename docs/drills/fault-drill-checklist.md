@@ -52,8 +52,10 @@ go test ./internal/lease/ -run TestRedisUnavailableFailClosed -count=1
 .\scripts\drills\engine-failover.ps1
 ```
 
-脚本会 stop 一个 engine，检查存活实例 `/readyz`，并对 Envoy LB（默认 `127.0.0.1:50050`）跑小流量 gRPC Chat 探测，写入 `docs/drills/records/engine-failover-*.md`。  
+脚本会 stop 一个 engine，等待 Envoy 摘除死节点，检查存活实例 `/readyz`，并对 Envoy LB（默认 `127.0.0.1:50050`）跑 gRPC Chat 探测（要求 `fail=0`），写入 `docs/drills/records/engine-failover-*.md`。  
 **计时仅为脚本墙钟**；未做 kill-owner 端到端计时前禁止写入简历「30s RTO」。
+
+权威 Compose+Envoy 证据示例：`docs/drills/records/engine-failover-20260728-231852.md`。
 
 ### D7 PostgreSQL 备份恢复（半自动）
 
@@ -63,17 +65,22 @@ go test ./internal/lease/ -run TestRedisUnavailableFailClosed -count=1
 
 详见 `docs/runbooks/postgres-backup-restore.md`。记录落入 `docs/drills/records/postgres-backup-restore-*.md`。
 
-### K8s 发布 / 回滚（清单）
+### K8s 发布 / 回滚
 
-见 `deploy/k8s/README.md`（Deployment / Service / PDB / readiness / RollingUpdate）。  
-无可用集群时以 `kubectl kustomize deploy/k8s` 静态校验为准；正式集群滚动演练另记证据。
+```powershell
+.\scripts\drills\k8s-rollout.ps1          # 无集群 → BLOCKED（仍校验 kustomize）
+.\scripts\drills\k8s-rollout.ps1 -Apply   # 有集群时才真正 apply + rollout undo
+```
+
+见 `deploy/k8s/README.md`。无可用集群时以静态校验 + `BLOCKED` 记录为准；**不得**把 BLOCKED 写成已完成滚动演练。
 
 ---
 
 ## 明确未完成（禁止宣称）
 
 - 未实测 kill-owner 后端到端 **30s RTO**
-- 未实测 **500 并发**、检索 **p95**、生产 **Recall@5**
+- 未实测检索 **p95**、生产 **Recall@5**、长时间 **无持续泄漏**
+- **500 并发**仅在 Mock/Compose 短跑有记录时方可引用该次数字（见 `docs/loadtest/results-*.md`）；勿脱离环境夸大
 - etcd compaction / PG 不可用（D3/D6）与**正式托管集群** K8s 滚动计时：仍可后续补证据
 
 ---

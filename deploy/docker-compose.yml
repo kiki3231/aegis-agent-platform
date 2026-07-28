@@ -142,6 +142,8 @@ services:
       ETCD_ADDR: etcd:2379
       ENGINE_OWNER_ID: engine-a
       LEASE_TTL: 30s
+      # 压测/演练可覆盖：RATE_LIMIT_ENABLED=false docker compose up -d engine-a engine-b
+      RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
       OTEL_EXPORTER_OTLP_ENDPOINT: otel-collector:4317
       OTEL_SERVICE_NAME: agent-engine
     depends_on:
@@ -171,6 +173,7 @@ services:
       ETCD_ADDR: etcd:2379
       ENGINE_OWNER_ID: engine-b
       LEASE_TTL: 30s
+      RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
       OTEL_EXPORTER_OTLP_ENDPOINT: otel-collector:4317
       OTEL_SERVICE_NAME: agent-engine
     depends_on:
