@@ -39,7 +39,7 @@
 | loadtest 50/100/200/500 | 各档 error_rate=0（Mock） |
 | `.\scripts\drills\k8s-rollout.ps1` | BLOCKED（无集群） |
 | `kubectl kustomize deploy/k8s` | OK |
-| go / java / compose config | 提交前核对 |
+| go / java / compose config | 通过（engine/ingest go test；admin 25 tests；compose config；kustomize） |
 
 ## 验收锚点对照（整阶段，仍未闭环）
 
