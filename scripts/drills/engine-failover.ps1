@@ -1,7 +1,7 @@
-# 单 Engine 宕机演练（半自动）：stop 一个 engine，验证存活实例 readyz + LB/直连 Chat 仍可用。
-# 前置：双 Engine + Envoy 已在 compose 中运行（engine-a / engine-b / engine-lb）。
-# 用法：.\scripts\drills\engine-failover.ps1
-# 注意：本脚本不自动断言 30s RTO；计时仅记录当次探测，勿写入简历「30s RTO」。
+# D2 Engine failover drill (semi-auto): stop one engine; verify survivor readyz + LB Chat.
+# Prerequisite: dual Engine + Envoy via deploy/docker-compose.yml
+# Usage: .\scripts\drills\engine-failover.ps1
+# Do NOT claim resume "30s RTO" unless a separate end-to-end kill-owner timing exists.
 
 param(
     [string]$Victim = $(if ($env:AEGIS_DRILL_ENGINE) { $env:AEGIS_DRILL_ENGINE } else { "ap-engine-a" }),
@@ -28,7 +28,6 @@ function Test-Readyz([string]$Container) {
     return ($out | Out-String).Trim()
 }
 
-# 基线：两实例就绪
 $victimReady0 = Test-Readyz $Victim
 $survivorReady0 = Test-Readyz $Survivor
 Write-Host "baseline victim_readyz=$victimReady0"
@@ -36,7 +35,8 @@ Write-Host "baseline survivor_readyz=$survivorReady0"
 
 docker stop $Victim | Out-Null
 Write-Host "Stopped $Victim"
-Start-Sleep -Seconds 3
+# Give Envoy STRICT_DNS / outlier ejection a moment to drop the dead endpoint.
+Start-Sleep -Seconds 8
 
 $survivorReady1 = Test-Readyz $Survivor
 Write-Host "after_stop survivor_readyz=$survivorReady1"
@@ -44,15 +44,14 @@ Write-Host "after_stop survivor_readyz=$survivorReady1"
 $chatOk = "skipped"
 $chatDetail = ""
 if (-not $SkipLoadProbe) {
-    Write-Host "Probing new Chat via LB gRPC ($LbAddr) with concurrency=1 requests=3 ..."
+    Write-Host "Probing new Chat via LB gRPC ($LbAddr) with concurrency=1 requests=5 ..."
     Push-Location (Join-Path $Root "agent-engine")
     try {
-        $probeOut = & go run ./cmd/loadtest -addr $LbAddr -concurrency 1 -requests 3 -timeout 45s 2>&1
+        $probeOut = & go run ./cmd/loadtest -addr $LbAddr -concurrency 1 -requests 5 -timeout 45s 2>&1
         $chatDetail = ($probeOut | Out-String).Trim()
         Write-Host $chatDetail
-        if ($chatDetail -match "ok=3" -and $chatDetail -match "fail=0") {
-            $chatOk = "PASS"
-        } elseif ($LASTEXITCODE -eq 0 -and $chatDetail -match "error_rate=0") {
+        # Require exact zero failures (avoid substring match on error_rate=0.3333).
+        if ($chatDetail -match "ok=5\b" -and $chatDetail -match "fail=0\b") {
             $chatOk = "PASS"
         } else {
             $chatOk = "FAIL"
@@ -72,51 +71,48 @@ $readyPass = ($survivorReady1 -match '"status"\s*:\s*"ready"' -or $survivorReady
 $pass = $readyPass -and ($chatOk -eq "PASS" -or $chatOk -eq "skipped")
 $result = if ($pass) { "PASS" } else { "FAIL" }
 
+$readyLabel = if ($readyPass) { "yes" } else { "no" }
+$chatLabel = if ($chatOk -eq "PASS") { "yes" } elseif ($chatOk -eq "skipped") { "skipped" } else { "no" }
+
 $recordPath = Join-Path $RecordDir "engine-failover-$Stamp.md"
-$startedStr = $started.ToString('o')
-$endedStr = $ended.ToString('o')
-$dateStr = $started.ToString('yyyy-MM-dd')
-$readyLabel = if ($readyPass) { '是' } else { '否' }
-$chatLabel = if ($chatOk -eq 'PASS') { '是' } elseif ($chatOk -eq 'skipped') { '跳过' } else { '否' }
-$lines = @(
-  '# Engine 宕机演练记录（D2）',
-  '',
-  "**日期：** $dateStr",
-  '**场景 ID：** D2',
-  '**环境：** Compose 双 Engine + Envoy',
-  "**结果：** $result",
-  '',
-  '## 步骤摘要',
-  '',
-  "1. 基线 readyz：victim=``$victimReady0``；survivor=``$survivorReady0``",
-  "2. ``docker stop $Victim``",
-  "3. 存活实例 readyz=``$survivorReady1``",
-  "4. LB Chat 探测（$LbAddr）：$chatOk",
-  '',
-  '## 观测',
-  '',
-  "- 开始：``$startedStr``",
-  "- 结束：``$endedStr``",
-  "- 本脚本探测耗时：${elapsed}s（**不是**端到端 30s RTO 断言）",
-  '- Chat 输出摘要：',
-  '```',
-  $chatDetail,
-  '```',
-  '',
-  '## 结论',
-  '',
-  "- 存活 Engine readiness：$readyLabel",
-  "- 新请求经 LB 成功：$chatLabel",
-  '- **禁止**将本记录写成简历「30s RTO」 unless 另有端到端 kill-owner 计时证据',
-  '',
-  '## 恢复',
-  '',
-  '```powershell',
-  "docker start $Victim",
-  '```',
-  ''
-)
-[System.IO.File]::WriteAllLines($recordPath, $lines, [System.Text.UTF8Encoding]::new($false))
+$md = @"
+# Engine failover drill record (D2)
+
+**Date:** $($started.ToString('yyyy-MM-dd'))
+**Scenario ID:** D2
+**Environment:** Compose dual Engine + Envoy
+**Result:** $result
+
+## Steps
+
+1. Baseline readyz: victim=``$victimReady0``; survivor=``$survivorReady0``
+2. ``docker stop $Victim``
+3. Survivor readyz=``$survivorReady1``
+4. LB Chat probe ($LbAddr): $chatOk
+
+## Observations
+
+- Start: ``$($started.ToString('o'))``
+- End: ``$($ended.ToString('o'))``
+- Script wall-clock: ${elapsed}s (**not** an end-to-end 30s RTO claim)
+- Chat summary:
+``````
+$chatDetail
+``````
+
+## Conclusion
+
+- Survivor Engine readiness: $readyLabel
+- New requests via LB succeeded: $chatLabel
+- **Do not** write resume "30s RTO" unless a separate kill-owner E2E timing exists
+
+## Restore
+
+``````powershell
+docker start $Victim
+``````
+"@
+[System.IO.File]::WriteAllText($recordPath, $md, [System.Text.UTF8Encoding]::new($false))
 
 Write-Host ""
 Write-Host "result=$result record=$recordPath elapsed_sec=$elapsed"
