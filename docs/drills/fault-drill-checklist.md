@@ -72,15 +72,27 @@ go test ./internal/lease/ -run TestRedisUnavailableFailClosed -count=1
 .\scripts\drills\k8s-rollout.ps1 -Apply   # 有集群时才真正 apply + rollout undo
 ```
 
-见 `deploy/k8s/README.md`。无可用集群时以静态校验 + `BLOCKED` 记录为准；**不得**把 BLOCKED 写成已完成滚动演练。
+见 `deploy/k8s/README.md`；本地依赖示例见 `deploy/k8s/local-deps/`。  
+无可用集群时以静态校验 + `BLOCKED` 记录为准；**不得**把 BLOCKED 写成已完成滚动演练。
+
+### 资源观测（半自动）
+
+```powershell
+# 前置：Compose 双 Engine + Envoy；建议 RATE_LIMIT_ENABLED=false
+.\scripts\drills\resource-leak-observe.ps1 -DurationSec 300 -IntervalSec 25 -Concurrency 50
+```
+
+权威示例：`docs/drills/records/resource-leak-observe-20260729-214753.md`（~5min 窗口）。  
+多小时 soak 未做前，简历勿写绝对「无持续泄漏」。
 
 ---
 
 ## 明确未完成（禁止宣称）
 
 - 未实测 kill-owner 后端到端 **30s RTO**
-- 未实测检索 **p95**、生产 **Recall@5**、长时间 **无持续泄漏**
+- 未实测检索 **p95**、生产 **Recall@5**
 - **500 并发**仅在 Mock/Compose 短跑有记录时方可引用该次数字（见 `docs/loadtest/results-*.md`）；勿脱离环境夸大
+- **无持续泄漏**：仅有约 5 分钟窗口观测（见 `resource-leak-observe-*.md`）；勿写多小时 soak / 绝对永无泄漏
 - etcd compaction / PG 不可用（D3/D6）与**正式托管集群** K8s 滚动计时：仍可后续补证据
 
 ---
