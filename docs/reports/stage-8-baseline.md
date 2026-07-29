@@ -6,7 +6,7 @@
 - 第一批 PR [#21](https://github.com/kiki3231/aegis-agent-platform/pull/21)  
 - 第二批 PR [#22](https://github.com/kiki3231/aegis-agent-platform/pull/22)  
 - 第三批 PR [#23](https://github.com/kiki3231/aegis-agent-platform/pull/23)  
-- 第四批 PR [#24](https://github.com/kiki3231/aegis-agent-platform/pull/24)（含本 baseline）
+- 第四批 PR [#24](https://github.com/kiki3231/aegis-agent-platform/pull/24)；baseline 与 Kind PASS 补丁 PR [#25](https://github.com/kiki3231/aegis-agent-platform/pull/25)
 
 **工作树：** `.worktrees/phase-8-validation`
 
