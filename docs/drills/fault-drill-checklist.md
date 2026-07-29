@@ -73,7 +73,8 @@ go test ./internal/lease/ -run TestRedisUnavailableFailClosed -count=1
 ```
 
 见 `deploy/k8s/README.md`；本地依赖示例见 `deploy/k8s/local-deps/`。  
-无可用集群时以静态校验 + `BLOCKED` 记录为准；**不得**把 BLOCKED 写成已完成滚动演练。
+权威 Kind 滚动/回滚证据：`docs/drills/records/k8s-rollout-20260729-221050.md`（PASS）。  
+早期无集群尝试见 `k8s-rollout-20260729-kind-blocked.md`（BLOCKED，已被后续 PASS 覆盖为「曾失败后重试成功」）。
 
 ### 资源观测（半自动）
 
