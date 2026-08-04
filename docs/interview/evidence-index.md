@@ -2,7 +2,7 @@
 
 **用途：** 简历 / 演示 / 追问时，把「主张」映射到「证据路径」。  
 **规则：** 只引用当次实测；区分已验证成果与设计目标；不把延期项写成已完成。  
-**基线提交（阶段 8 合入后）：** `origin/main` ≈ `a73e516`（含 `CONTINUE-STAGE-9.md`）
+**基线提交：** 阶段 9 第一批已合入（PR #27）；本索引随材料迭代。
 
 ---
 
@@ -71,6 +71,8 @@
 | 压测说明 | `docs/loadtest/README.md` |
 | PG 备份 runbook | `docs/runbooks/postgres-backup-restore.md` |
 | Supervisor 演示 | `docs/demos/stage-7-supervisor.md` |
+| 5 / 15 分钟面试演示 | `docs/demos/interview-5min.md`；`docs/demos/interview-15min.md` |
+| 简历条目 | `docs/interview/resume-bullets.md` |
 | 架构图 | `docs/architecture/` |
 | ADR | `docs/adr/` |
 
@@ -81,4 +83,5 @@
 - 架构 / 时序 / 故障：`docs/architecture/README.md`
 - 自研 ReAct：`docs/adr/0001-self-hosted-react.md`
 - at-least-once：`docs/adr/0002-at-least-once.md`
-- Go+Java / PG 事件库：Draft `0003` / `0004`
+- Go+Java 边界：`docs/adr/0003-go-java-boundary.md`（Accepted）
+- PG 事件事实源：`docs/adr/0004-postgres-event-store.md`（Accepted）

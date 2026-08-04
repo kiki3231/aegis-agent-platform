@@ -1,35 +1,75 @@
 # ADR 0004：PostgreSQL 作为运行事件事实源
 
-- **状态：** Draft（阶段 9 第一批骨架；下一批补表级职责与 RPO 表述边界）  
-- **日期：** 2026-07-29  
-- **关联：** `agent_runs` / `run_events` / `run_checkpoints` / `tool_invocations`；ADR 0002
+- **状态：** Accepted  
+- **日期：** 2026-08-04（阶段 9 第二批定稿；表结构贯穿阶段 1–6）  
+- **关联：** ADR 0002（at-least-once）；`data/init-core.sql`；D7 备份演练
 
 ## Context
 
-需要跨实例恢复与审计对账。候选：
+跨实例恢复与工具审计需要对账「发生过什么」。候选存储：
 
-- 仅 Redis / 内存：快但不作事实源（重启与 failover 不可靠）
-- 仅日志文件：难查询、难与 Admin 事务一致
-- **PostgreSQL**：已有配置库、支持事务与后续 pgvector
+| 方案 | 问题 |
+| --- | --- |
+| 仅 Redis / 内存 | 快，但重启与 failover 后不可靠，不能作事实源 |
+| 仅日志文件 | 难查询，难与 Admin 事务 / Outbox 一致 |
+| **PostgreSQL** | 已有配置库；支持事务、唯一约束与后续 pgvector |
 
-事件投递仍是 at-least-once；「事件 RPO」类表述必须区分 **已持久化事件** 与 **未落库的内存缓冲**，且未做正式混沌计量前不得写成生产 SLA。
+事件投递语义仍是 **at-least-once**（ADR 0002）。任何「事件 RPO」表述必须区分：**已提交到 PG 的事件** vs **进程内尚未落库的缓冲**；未做托管云混沌计量前，**不得**写成生产 RPO/RTO SLA。
 
-## Decision（草案）
+## Decision
 
-- **PostgreSQL 是运行事件与检查点的持久化事实源**  
-- Redis 仅租约 / 限流 / 去重辅助，**不作** run 事件真相  
-- etcd 仅工具目录；Kafka 仅 RAG 异步入库  
-- 关键写路径：创建 run、追加 `run_events`、保存 checkpoint、工具审计，以 PG 成功为准  
-- 逻辑备份恢复已有本机演练（D7）；**不等于**托管云 RPO/RTO SLA
+1. **PostgreSQL 是运行事件、检查点与工具审计的持久化事实源**  
+2. **Redis** 仅租约 / 限流 / 幂等去重辅助，**不作** run 事件真相；故障 **fail-closed**  
+3. **etcd** 仅动态工具目录；**Kafka** 仅 RAG 异步入库（失败不得被描述为已影响核心 Chat 的实测结论，除非有演练记录）  
+4. 关键写路径以 PG 事务成功为准：创建 `agent_runs`、追加 `run_events`、保存 `run_checkpoints`、更新 `tool_invocations`  
+5. 本机逻辑备份恢复有证据（D7）；**不等于**托管云备份 SLA
 
-## Consequences（待补全）
+### 表级职责矩阵
 
-- 正面：接管实例可从 DB 重放事件与加载检查点  
-- 负面：PG 故障时 Chat 应失败可见（D6 正式演练仍开放）  
-- 待写：表职责矩阵、与 Outbox 同事务边界、禁止把「设计上事件 RPO=0」写成已测生产指标
+| 表 / 对象 | 主写 | 主读 | 备注 |
+| --- | --- | --- | --- |
+| `agents` / `agent_versions` / `tools` / `mcp_servers` | Admin | Admin；发布快照经 gRPC 给 Engine | 配置面 |
+| `sessions` / `messages` | Admin | Admin | 会话transcript |
+| `outbox_events` | Admin（与配置变更同事务） | `OutboxPublisher` → etcd | 最终一致 |
+| `agent_runs` | Engine | Engine；运维查询 | `UNIQUE(request_id)` 幂等建 run |
+| `run_events` | Engine | Engine 重放；经流式推到 Admin SSE | `UNIQUE(run_id, event_seq)`；客户端按 seq 去重 |
+| `run_checkpoints` | Engine | Engine 接管恢复 | `pre_llm` / `post_llm` / `pre_tool` / `post_tool` |
+| `tool_invocations` | Engine | Engine / 对账 | 幂等键唯一索引；UNKNOWN 禁盲重试 |
+| `kb_*` / `ingest_inbox` | ingest（及配置侧） | Engine `rag_search` | Compose 默认未挂 ingest 服务 |
+| Redis lease / 去重键 | Engine / Admin 锁 | 同左 | 非事件 SoT |
+| etcd 工具节点 | OutboxPublisher | Engine watcher | 目录，非 run 历史 |
 
-## 下一步（非本批）
+### 与 at-least-once 的交叉（ADR 0002）
 
-1. 表级读写者（Admin vs Engine）矩阵  
-2. 与 ADR 0002 交叉引用「重复事件 / 去重」  
-3. 将状态升为 Accepted
+- 同一 `event_seq` 重放是预期内行为；消费方去重  
+- 从检查点恢复允许重做安全点；副作用靠幂等键与 UNKNOWN 规则收敛  
+- **不承诺 exactly-once**
+
+### RPO 表述边界（强制）
+
+| 可说 | 不可说 |
+| --- | --- |
+| 已提交的 `run_events` 以 PG 为真相；本机 pg_dump/restore 探针一致 | 「生产事件 RPO=0 已验证」 |
+| 设计目标：关键路径先落库再对外认为「已发生」 | 「托管云 PITR / RTO 达标」 |
+| D6（PG 不可用）期望失败可见 | 「D6 正式演练已完成」（清单仍开放） |
+
+## Consequences
+
+### 正面
+
+- 接管实例可从 DB 重放事件并加载最近检查点  
+- 审计与工具对账有稳定主键 / 幂等键  
+- 与 Admin 配置库同引擎，本地 Compose 拓扑简单
+
+### 负面 / 成本
+
+- PG 不可用时创建 run / 追加事件应失败可见，不能假装成功  
+- 写入放大（每步事件 + 检查点）需靠索引与清理策略后续治理  
+- 向量检索与运行事件同库，资源隔离是后续课题（当前本机可接受）
+
+### 验证锚点
+
+- 表结构：`data/init-core.sql`  
+- 阶段 1–3 baseline；SSE/续传：`docs/reports/stage-2-baseline.md`  
+- 备份恢复：`docs/drills/records/postgres-backup-restore-20260727-220906.md`  
+- 故障模型：`docs/architecture/fault-model.md`
