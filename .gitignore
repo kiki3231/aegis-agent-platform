@@ -58,5 +58,7 @@ artifacts/
 docs/_internal/
 docs/plans/
 docs/handoff/
+docs/interview/
+docs/demos/interview-*.md
 docs/reports/project-assessment-*.md
 

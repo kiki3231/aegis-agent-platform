@@ -88,4 +88,4 @@ endif
 5. **托管云** K8s RTO/RPO SLA  
 6. **exactly-once** 端到端语义  
 
-完整「已验证 vs 设计目标」索引见 [`docs/interview/evidence-index.md`](../interview/evidence-index.md)。
+各项证据的原始记录见 [`docs/drills/`](../drills/)、[`docs/loadtest/`](../loadtest/) 与 [`docs/reports/`](../reports/)。

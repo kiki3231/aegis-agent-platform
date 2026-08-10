@@ -146,6 +146,6 @@ B --> LLM
 
 权威故障证据：单 Engine stop 后 LB Chat 仍通 → `docs/drills/records/engine-failover-20260728-231852.md`（**勿写未实测 30s RTO**）。
 
-## 与路线图对齐
+## 视图定位
 
-路线图中的 mermaid 总览见 `docs/plans/2026-07-15-agent-platform-bat-roadmap.md`「目标架构」。本文是面试可展开的组件/部署视图，语义约束一致。
+本文是组件 / 部署视图，与 [`sequences.md`](./sequences.md) 的时序视图和 [`fault-model.md`](./fault-model.md) 的故障视图共用同一套语义约束（at-least-once、Redis fail-closed、UNKNOWN 禁重试、不承诺 exactly-once）。
