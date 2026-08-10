@@ -139,8 +139,6 @@ GitHub Actions 会执行相同的 Go、Java 和 Compose 基线检查。
 
 ## 开发路线
 
-实施计划归档在 [Aegis Agent Platform 实施计划](docs/plans/2026-07-15-agent-platform-bat-roadmap.md)。
-
 阶段顺序：
 
 1. 可信工程基线。
@@ -151,9 +149,11 @@ GitHub Actions 会执行相同的 Go、Java 和 Compose 基线检查。
 6. MCP 接入。
 7. RAG 混合检索。
 8. Supervisor-Worker。
-9. 系统验证、部署与面试材料。
+9. 系统验证与部署收尾。
 
-每个阶段必须完成测试、验证报告、提交和计划进度更新后才能进入下一阶段。
+每个阶段的验证记录见 [`docs/reports/`](docs/reports/)，故障演练与压测证据见 [`docs/drills/`](docs/drills/) 与 [`docs/loadtest/`](docs/loadtest/)。
+
+每个阶段必须完成测试、验证报告和提交后才能进入下一阶段。
 
 ## 协作规范
 

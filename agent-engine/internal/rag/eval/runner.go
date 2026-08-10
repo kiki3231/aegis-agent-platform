@@ -14,7 +14,7 @@ type Runner struct {
 	TopK    int
 }
 
-// Run 返回汇总指标与逐条明细（明细仅用于调试，不写入简历宣称）。
+// Run 返回汇总指标与逐条明细（明细仅用于调试，不作为对外宣称依据）。
 func (r *Runner) Run(ctx context.Context, cases []Case) (Metrics, []CaseResult, error) {
 	if r.Service == nil {
 		return Metrics{}, nil, fmt.Errorf("service required")

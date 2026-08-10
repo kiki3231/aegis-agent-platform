@@ -15,7 +15,7 @@ import (
 //
 //	go run ./cmd/rag-eval -dir testdata/rag_eval
 //
-// 输出 Recall@5 / MRR / 拒答率；禁止把夹具分数写成简历达标结论。
+// 输出 Recall@5 / MRR / 拒答率；禁止把夹具分数当作生产达标结论对外宣称。
 func main() {
 	dir := "testdata/rag_eval"
 	if len(os.Args) > 1 {

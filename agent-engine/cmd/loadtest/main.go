@@ -1,5 +1,5 @@
 // Command loadtest：阶段 8 压测脚手架（gRPC Chat 并发阶梯）。
-// 默认从 50 并发起步；未实测档位勿写入简历。
+// 默认从 50 并发起步；未实测档位不得对外宣称。
 package main
 
 import (
