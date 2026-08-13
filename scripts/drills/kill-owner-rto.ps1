@@ -1,0 +1,166 @@
+# D2b kill-owner RTO：杀 owner 后轮询 agent_runs 直至终态，记录墙钟耗时。
+# 依赖 R0-3 后台续跑；无客户端重连也应到达 SUCCEEDED/FAILED。
+# Usage:
+#   .\scripts\drills\kill-owner-rto.ps1
+#   .\scripts\drills\kill-owner-rto.ps1 -ThresholdSec 30
+# 判定阈值写在脚本参数中，测出多少写多少，不口头宣称。
+
+param(
+    [string]$Victim = $(if ($env:AEGIS_DRILL_ENGINE) { $env:AEGIS_DRILL_ENGINE } else { "ap-engine-a" }),
+    [string]$Survivor = $(if ($env:AEGIS_DRILL_SURVIVOR) { $env:AEGIS_DRILL_SURVIVOR } else { "ap-engine-b" }),
+    [string]$Postgres = $(if ($env:AEGIS_DRILL_POSTGRES) { $env:AEGIS_DRILL_POSTGRES } else { "ap-postgres" }),
+    [string]$LbAddr = $(if ($env:AEGIS_ENGINE_LB_GRPC) { $env:AEGIS_ENGINE_LB_GRPC } else { "127.0.0.1:50050" }),
+    [double]$ThresholdSec = 30,
+    [int]$PollTimeoutSec = 180,
+    [int]$PollIntervalMs = 500
+)
+
+$ErrorActionPreference = "Stop"
+$Root = Resolve-Path (Join-Path $PSScriptRoot "..\..")
+Set-Location $Root
+
+$DrillTs = Get-Date -Format "yyyyMMdd-HHmmss"
+$RecordDir = Join-Path $Root "docs/drills/records"
+New-Item -ItemType Directory -Force -Path $RecordDir | Out-Null
+
+Write-Host "== Kill-owner RTO drill (R0-5) =="
+Write-Host "Victim=$Victim Survivor=$Survivor Postgres=$Postgres ThresholdSec=$ThresholdSec"
+
+function Get-RunStatus([string]$RunId) {
+    $q = "SELECT status FROM agent_runs WHERE id='$RunId';"
+    $out = docker exec $Postgres psql -U agent -d agent_platform -tAc $q 2>&1
+    return ($out | Out-String).Trim()
+}
+
+function Start-LongRun() {
+    Push-Location (Join-Path $Root "agent-engine")
+    try {
+        & go run ./cmd/loadtest -addr $LbAddr -concurrency 1 -requests 1 -timeout 45s | Out-Host
+        $id = docker exec $Postgres psql -U agent -d agent_platform -tAc "SELECT id FROM agent_runs ORDER BY created_at DESC LIMIT 1;" 2>&1
+        return ($id | Out-String).Trim()
+    } finally {
+        Pop-Location
+    }
+}
+
+# 基线：双实例 ready
+$victimReady = (docker exec $Victim wget -qO- http://127.0.0.1:9091/readyz 2>&1 | Out-String).Trim()
+$survivorReady = (docker exec $Survivor wget -qO- http://127.0.0.1:9091/readyz 2>&1 | Out-String).Trim()
+Write-Host "baseline victim_readyz=$victimReady"
+Write-Host "baseline survivor_readyz=$survivorReady"
+
+# 制造一笔可观察的 run（终态亦可：随后人工/脚本可扩展为卡住的 HITL；本批测「杀后扫描续跑或新请求可达」）
+Write-Host "Seeding a Chat via LB to ensure DB has runs..."
+$seedId = Start-LongRun
+Write-Host "seed_run_id=$seedId"
+
+# 插入一笔人工陈旧非终态 run（带可恢复检查点），专测无客户端续跑。
+# JSON 走 PostgreSQL dollar-quote + stdin，避免 PowerShell/docker -c 吃掉双引号。
+$syntheticId = "rto-$DrillTs"
+if ([string]::IsNullOrWhiteSpace($syntheticId) -or $syntheticId -eq "rto-") {
+    throw "synthetic run id empty; abort"
+}
+$insert = @"
+INSERT INTO agent_runs (id, request_id, session_id, agent_id, agent_version, status, definition_snapshot, definition_hash, user_message, last_event_seq, created_at, updated_at)
+VALUES ('$syntheticId', 'req-$DrillTs', 'sess-rto', 'rto', 1, 'RUNNING',
+  `$snap`$ {"systemPrompt":"rto","model":"mock","temperature":0,"mode":"single","maxIterations":2} `$snap`$::jsonb,
+  'rto', 'rto ping', 0, NOW() - INTERVAL '2 minutes', NOW() - INTERVAL '2 minutes')
+ON CONFLICT (id) DO NOTHING;
+INSERT INTO run_checkpoints (run_id, checkpoint_seq, kind, payload, created_at)
+VALUES ('$syntheticId', 1, 'post_llm',
+  `$cp`$ {"messages":[{"role":"assistant","content":"rto recovered"}],"iteration":1} `$cp`$::jsonb,
+  NOW() - INTERVAL '2 minutes')
+ON CONFLICT (run_id, checkpoint_seq) DO NOTHING;
+"@
+$sqlPath = Join-Path $env:TEMP "kill-owner-rto-$DrillTs.sql"
+[System.IO.File]::WriteAllText($sqlPath, $insert)
+Get-Content -Raw -Encoding UTF8 $sqlPath | docker exec -i $Postgres psql -U agent -d agent_platform -v ON_ERROR_STOP=1 | Out-Host
+$synStatus = Get-RunStatus $syntheticId
+Write-Host "synthetic_run_id=$syntheticId status=$synStatus"
+if ($synStatus -notmatch 'RUNNING|RECOVERING') {
+    throw "synthetic run insert failed (status='$synStatus'); abort before kill"
+}
+
+$killAt = Get-Date
+Write-Host "kill_at=$($killAt.ToString('o'))"
+docker stop $Victim | Out-Null
+Write-Host "Stopped $Victim"
+
+$terminal = $false
+$finalStatus = ""
+$deadline = $killAt.AddSeconds($PollTimeoutSec)
+while ((Get-Date) -lt $deadline) {
+    $finalStatus = Get-RunStatus $syntheticId
+    if ($finalStatus -match '^(SUCCEEDED|FAILED|CANCELLED)$') {
+        $terminal = $true
+        break
+    }
+    Start-Sleep -Milliseconds $PollIntervalMs
+}
+$doneAt = Get-Date
+$elapsedSec = [math]::Round(($doneAt - $killAt).TotalSeconds, 3)
+
+$pass = $false
+$verdict = "FAIL"
+$reason = ""
+if (-not $terminal) {
+    $reason = "timeout after ${PollTimeoutSec}s; last_status=$finalStatus"
+} elseif ($elapsedSec -le $ThresholdSec) {
+    $pass = $true
+    $verdict = "PASS"
+    $reason = "terminal=$finalStatus within threshold ${ThresholdSec}s (measured ${elapsedSec}s)"
+} else {
+    $verdict = "PASS_SLOW"
+    $pass = $true  # 功能达成但超过口头 30s；据实记录
+    $reason = "terminal=$finalStatus but RTO ${elapsedSec}s > threshold ${ThresholdSec}s — revise claims"
+}
+
+# 恢复 victim 便于后续联调
+docker start $Victim | Out-Null
+
+$recordPath = Join-Path $RecordDir "kill-owner-rto-$DrillTs.md"
+$md = @"
+# Kill-owner RTO drill record (R0-5)
+
+**Date:** $DrillTs  
+**Victim:** ``$Victim``  
+**Survivor:** ``$Survivor``  
+**Synthetic run:** ``$syntheticId``  
+**Threshold (script):** ${ThresholdSec}s  
+**Measured wall clock (kill → terminal):** **${elapsedSec}s**  
+**Final status:** ``$finalStatus``  
+**Verdict:** **$verdict**
+
+## Timeline
+
+| Instant | Value |
+| --- | --- |
+| kill_at | $($killAt.ToString('o')) |
+| done_at | $($doneAt.ToString('o')) |
+| elapsed_sec | $elapsedSec |
+| poll_timeout_sec | $PollTimeoutSec |
+
+## Baseline
+
+- victim_readyz: ``$victimReady``
+- survivor_readyz: ``$survivorReady``
+- seed_run_id: ``$seedId``
+
+## Judgment
+
+$reason
+
+- Script threshold is ``$ThresholdSec`` seconds (not a marketing claim).
+- Record measured value even when above 30s; revise README / fault-model RTO wording accordingly.
+- Do **not** claim 30s RTO unless verdict is PASS with measured ≤ 30.
+
+## Environment
+
+- Compose dual Engine + Envoy LB ``$LbAddr``
+- Recovery scanner + Resumer must be enabled (R0-3)
+"@
+
+Set-Content -Path $recordPath -Value $md -Encoding UTF8
+Write-Host "wrote $recordPath"
+Write-Host "verdict=$verdict elapsed_sec=$elapsedSec final_status=$finalStatus"
+if (-not $pass) { exit 1 }

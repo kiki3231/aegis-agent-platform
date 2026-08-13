@@ -111,7 +111,7 @@ Admin --> Client: SSE 续传
 ```
 
 说明：恢复允许在安全点 **重做**；客户端须按 `event_seq` 去重。  
-**未写入：** kill-owner 后 30s RTO 端到端计时（尚未实测）。
+kill-owner 墙钟（Compose，合成陈旧 run）：`docs/drills/records/kill-owner-rto-20260813-225823.md`（**4.809s** / PASS）。不得写成生产 SLA。
 
 ---
 

@@ -54,6 +54,11 @@ type chatHarness struct {
 
 func startChatHarness(t *testing.T) *chatHarness {
 	t.Helper()
+	return startChatHarnessWithStore(t, runstore.NewMemoryStore())
+}
+
+func startChatHarnessWithStore(t *testing.T, runs runstore.Store) *chatHarness {
+	t.Helper()
 	mr := miniredis.RunT(t)
 	leases := lease.NewRedisManagerFromClient(redis.NewClient(&redis.Options{
 		Addr:       mr.Addr(),
@@ -77,7 +82,6 @@ func startChatHarness(t *testing.T) *chatHarness {
 		AgentTimeout:   5 * time.Second,
 		ConfirmTimeout: time.Second,
 	})
-	runs := runstore.NewMemoryStore()
 
 	lis := bufconn.Listen(1 << 20)
 	gs := grpc.NewServer()

@@ -1,0 +1,69 @@
+{
+  "addr": "127.0.0.1:50051",
+  "created": "2026-08-12T16:59:45Z",
+  "first_overloaded_concurrency": 64,
+  "http_url": "http://127.0.0.1:8080/api/v1/chat",
+  "levels": [
+    {
+      "concurrency": 32,
+      "requests": 100,
+      "ok": 100,
+      "fail": 0,
+      "overloaded": 0,
+      "rate_limited": 0,
+      "error_rate": 0,
+      "p50_ms": 3029.266,
+      "p95_ms": 4220.069
+    },
+    {
+      "concurrency": 64,
+      "requests": 100,
+      "ok": 0,
+      "fail": 100,
+      "overloaded": 100,
+      "rate_limited": 0,
+      "error_rate": 1,
+      "p50_ms": 13.705,
+      "p95_ms": 38.648,
+      "sample_error": "OVERLOADED: {\"code\":\"OVERLOADED\",\"message\":\"chat executor saturated\"}"
+    },
+    {
+      "concurrency": 96,
+      "requests": 100,
+      "ok": 3,
+      "fail": 97,
+      "overloaded": 97,
+      "rate_limited": 0,
+      "error_rate": 0.97,
+      "p50_ms": 233.989,
+      "p95_ms": 449.788,
+      "sample_error": "OVERLOADED: {\"code\":\"OVERLOADED\",\"message\":\"chat executor saturated\"}"
+    },
+    {
+      "concurrency": 128,
+      "requests": 100,
+      "ok": 9,
+      "fail": 91,
+      "overloaded": 91,
+      "rate_limited": 0,
+      "error_rate": 0.91,
+      "p50_ms": 24.404,
+      "p95_ms": 3661.206,
+      "sample_error": "OVERLOADED: {\"code\":\"OVERLOADED\",\"message\":\"chat executor saturated\"}"
+    },
+    {
+      "concurrency": 160,
+      "requests": 100,
+      "ok": 96,
+      "fail": 4,
+      "overloaded": 4,
+      "rate_limited": 0,
+      "error_rate": 0.04,
+      "p50_ms": 2068.584,
+      "p95_ms": 2834.42,
+      "sample_error": "OVERLOADED: {\"code\":\"OVERLOADED\",\"message\":\"chat executor saturated\"}"
+    }
+  ],
+  "mode": "http",
+  "note": "HTTP+SSE via Admin :8080 — real entry; expect OVERLOADED near executor max+queue (~96 default)."
+}

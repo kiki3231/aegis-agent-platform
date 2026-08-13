@@ -25,9 +25,9 @@
 
 尚未实现：
 
-- RAG 入库与检索、Supervisor-Worker。
-- 压测基线与 kill-owner 30s RTO 端到端计时演练。
+- RAG 入库与检索、Supervisor-Worker（README 仍滞后；实际已到阶段 8，见各 baseline）。
 - Envoy TLS 终结与生产级证书轮换。
+- 入口压测与 kill-owner 计时已有 Compose 记录：`docs/loadtest/results-20260813.md`（OVERLOADED@100）、`docs/drills/records/kill-owner-rto-20260813-225823.md`（4.809s）；勿写成生产 SLA。
 
 因此当前版本是可演示的执行控制面（至阶段 5），不应描述为已经生产就绪。
 

@@ -79,6 +79,22 @@ var (
 		Help: "In-flight Chat RPCs on this engine instance",
 	})
 
+	// —— R0 可信度：落库失败不得静默 ——
+	EventPersistFailed = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "aegis_event_persist_failed_total",
+		Help: "AppendEvent failures; event was not sent to client",
+	})
+
+	CheckpointPersistFailed = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "aegis_checkpoint_persist_failed_total",
+		Help: "Checkpoint Save failures (non-fencing storage errors)",
+	})
+
+	RecoveryResumed = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "aegis_recovery_resumed_total",
+		Help: "Background recovery resume attempts by result",
+	}, []string{"result"}) // ok|error|skipped
+
 	// —— 阶段 5 MCP ——
 	MCPAttachTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "aegis_mcp_attach_total",

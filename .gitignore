@@ -62,3 +62,7 @@ docs/interview/
 docs/demos/interview-*.md
 docs/reports/project-assessment-*.md
 
+# Development roadmaps, wherever they land under docs/.
+docs/roadmap-*.md
+docs/**/roadmap-*.md
+

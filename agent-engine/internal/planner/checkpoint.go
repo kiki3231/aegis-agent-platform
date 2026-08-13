@@ -3,8 +3,13 @@ package planner
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
 
+	"github.com/agent-platform/agent-engine/internal/lease"
 	"github.com/agent-platform/agent-engine/internal/llm"
+	"github.com/agent-platform/agent-engine/internal/metrics"
 	"github.com/agent-platform/agent-engine/internal/runstore"
 )
 
@@ -93,11 +98,28 @@ func DecodeResumeState(kind string, payload []byte) (*ResumeState, error) {
 	return rs, nil
 }
 
-func (r *ReactLoop) saveCheckpoint(ctx context.Context, sink CheckpointSink, kind string, p CheckpointPayload) {
+// saveCheckpoint 写入安全检查点。lease 失效（ErrFenced）必须上抛以立即中止循环；
+// 普通存储失败记日志与指标；pre_llm / pre_tool 边界失败即中止，避免无检查点继续副作用。
+func (r *ReactLoop) saveCheckpoint(ctx context.Context, sink CheckpointSink, kind string, p CheckpointPayload) error {
 	if sink == nil {
-		return
+		return nil
 	}
-	_ = sink.Save(ctx, kind, encodeCheckpoint(p))
+	err := sink.Save(ctx, kind, encodeCheckpoint(p))
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, lease.ErrFenced) {
+		return fmt.Errorf("checkpoint fencing: %w", err)
+	}
+	metrics.CheckpointPersistFailed.Inc()
+	slog.Error("checkpoint_persist_failed", "kind", kind, "err", err)
+	switch kind {
+	case runstore.CheckpointPreLLM, runstore.CheckpointPreTool:
+		return fmt.Errorf("checkpoint save failed at %s: %w", kind, err)
+	default:
+		// post_*：已越过危险边界，记录后允许继续，依赖事件落库与恢复扫描兜底
+		return nil
+	}
 }
 
 func lastAssistantContent(msgs []llm.Message) string {

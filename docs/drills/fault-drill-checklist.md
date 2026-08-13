@@ -12,7 +12,7 @@
 | ID | 场景 | 期望 | 自动化层级 | 证据落点 |
 | --- | --- | --- | --- | --- |
 | D1 | Redis 中断 / 不可用 | Chat 拒绝执行（`LEASE_UNAVAILABLE`），不启动无锁 ReAct | **自动化** | `go test`：`TestChatContractRedisFailClosed`、`TestRedisUnavailableFailClosed`；脚本 `scripts/drills/redis-interrupt.ps1` |
-| D2 | 单 Engine 进程宕机（双实例 + Envoy） | 新请求仍可由存活实例服务；进行中 run 可按租约/恢复路径接管 | **半自动** | `scripts/drills/engine-failover.ps1` → `docs/drills/records/engine-failover-*.md`（**勿写未实测 30s RTO**） |
+| D2 | 单 Engine 进程宕机（双实例 + Envoy） | 新请求仍可由存活实例服务；进行中 run 可按租约/恢复路径接管 | **半自动** | `scripts/drills/engine-failover.ps1` → `docs/drills/records/engine-failover-*.md`；RTO 计时 `scripts/drills/kill-owner-rto.ps1` → `kill-owner-rto-*.md`（**只写实测秒数**） |
 | D3 | etcd compaction / watch 中断 | 目录可重新同步，不静默丢工具 | 手动（后续批） | 阶段 3 watcher 单测 + 本机 compose 观察 |
 | D4 | LLM 429 / 熔断 | 快速失败或熔断打开，不拖垮租约续约 | 手动 / 组件单测已有 | `llm/resilient_test.go` |
 | D5 | 网络抖动（Admin↔Engine） | SSE 可用 `Last-Event-ID` 续传；事件 at-least-once 可去重 | 契约单测 + 手动 | gRPC/SSE 契约测；浏览器/curl 续传 |
@@ -53,7 +53,7 @@ go test ./internal/lease/ -run TestRedisUnavailableFailClosed -count=1
 ```
 
 脚本会 stop 一个 engine，等待 Envoy 摘除死节点，检查存活实例 `/readyz`，并对 Envoy LB（默认 `127.0.0.1:50050`）跑 gRPC Chat 探测（要求 `fail=0`），写入 `docs/drills/records/engine-failover-*.md`。  
-**计时仅为脚本墙钟**；未做 kill-owner 端到端计时前禁止写入简历「30s RTO」。
+kill-owner 墙钟见 `kill-owner-rto-20260813-225823.md`（**4.809s** / PASS）；**不得**改写成生产 30s RTO SLA。
 
 权威 Compose+Envoy 证据示例：`docs/drills/records/engine-failover-20260728-231852.md`。
 
@@ -90,9 +90,9 @@ go test ./internal/lease/ -run TestRedisUnavailableFailClosed -count=1
 
 ## 明确未完成（禁止宣称）
 
-- 未实测 kill-owner 后端到端 **30s RTO**
+- kill-owner RTO：Compose 实测 **4.809s**（`kill-owner-rto-20260813-225823.md`）；勿写成生产 SLA
 - 未实测检索 **p95**、生产 **Recall@5**
-- **500 并发**仅在 Mock/Compose 短跑有记录时方可引用该次数字（见 `docs/loadtest/results-*.md`）；勿脱离环境夸大
+- **500 并发**仅在 Mock/Compose 短跑有记录时方可引用该次数字（见 `docs/loadtest/results-20260728.md`）；Admin 入口见 `results-20260813.md`
 - **无持续泄漏**：仅有约 5 分钟窗口观测（见 `resource-leak-observe-*.md`）；勿写多小时 soak / 绝对永无泄漏
 - etcd compaction / PG 不可用（D3/D6）与**正式托管集群** K8s 滚动计时：仍可后续补证据
 
