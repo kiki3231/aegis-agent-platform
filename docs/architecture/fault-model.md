@@ -38,7 +38,7 @@ endlegend
 | ID | 故障 | 期望行为 | 验证层级 | 权威证据 | 简历表述 |
 | --- | --- | --- | --- | --- | --- |
 | D1 | Redis 中断 | Chat 拒绝；`LEASE_UNAVAILABLE`；**不**无锁跑 ReAct | 自动化契约 + 脚本 | `TestChatContractRedisFailClosed` 等；`scripts/drills/redis-interrupt.ps1` | 可写 fail-closed（有测） |
-| D2 | 单 Engine 宕机 | 新请求由存活实例服务；进行中 run 靠租约/恢复接管 | 半自动 | `docs/drills/records/engine-failover-20260728-231852.md` | **可写** Compose+Envoy 下新请求仍通；**勿写** 30s RTO |
+| D2 | 单 Engine 宕机 | 新请求由存活实例服务；进行中 run 靠租约/恢复接管 | 半自动 | `docs/drills/records/engine-failover-*.md`；RTO 计时见 `kill-owner-rto-*.md` | **可写** Compose+Envoy 下新请求仍通；RTO **只写实测秒数** |
 | D3 | etcd watch / compaction | 可再同步；不静默丢工具 | 单测 + 手动观察 | 阶段 3 baseline / watcher 测 | 可讲机制；缺正式演练记录则不夸大 |
 | D4 | LLM 429 / 熔断 | 快速失败或熔断打开；不拖垮续约 | 组件单测 | `llm/resilient_test.go` | 可写熔断实现；非压测结论 |
 | D5 | Admin↔Engine 抖动 | SSE `Last-Event-ID` 续传；事件可去重 | 契约测 + 手动 | 阶段 2 SSE / gRPC 契约 | 可写续传能力 |
@@ -46,7 +46,7 @@ endlegend
 | D7 | 备份恢复 | 逻辑备份可恢复；探针一致 | 半自动 | `docs/drills/records/postgres-backup-restore-20260727-220906.md` | 可写本机 pg_dump/restore PASS |
 | K8s | 发布 / 回滚 | RollingUpdate + undo | Kind 实测 | `docs/drills/records/k8s-rollout-20260729-221050.md` | **可写 Kind**；非托管云 SLA |
 | 资源 | 短窗口观测 | ~5min 未触发持续增长启发式 | 半自动 | `docs/drills/records/resource-leak-observe-20260729-214753.md` | 须写窗口长度；**勿写**多小时无泄漏 |
-| 压测 | 阶梯并发 | Mock 下 error_rate=0 | 短跑 | `docs/loadtest/results-20260728.md` | 500 档须写 Mock/Compose/短跑/p50≈2.1s |
+| 压测 | 阶梯并发 | Mock 下 error_rate=0 | 短跑 | `docs/loadtest/results-20260728.md`（引擎侧）；`results-20260813.md`（Admin 入口） | 500 档须标注**绕过 Java**；入口容量看 OVERLOADED 拐点 |
 
 ## 故障决策简图
 
@@ -60,7 +60,7 @@ if (是否 Redis?) then (yes)
   stop
 elseif (是否单 Engine 进程?) then (yes)
   :Envoy 摘除死节点\n存活实例继续服务;
-  note right: 有 Compose 证据\n无 30s RTO 计时
+  note right: 有 Compose 证据\nRTO 见 kill-owner-rto 记录
   stop
 elseif (是否工具副作用 UNKNOWN?) then (yes)
   :禁止自动重试\n人工对账;
@@ -81,9 +81,9 @@ endif
 
 ## 明确禁止写入简历的故障相关主张
 
-1. kill-owner 后 **30s RTO** 端到端已测  
+1. 把 Compose 实测 kill-owner RTO（`docs/drills/records/kill-owner-rto-20260813-225823.md`，**4.809s**，阈值 30s / PASS）写成**生产 / 托管云 30s RTO SLA**  
 2. 生产 **Recall@5≥0.80** / 检索 **p95** 已测  
-3. **500 并发**作为生产容量（仅 Mock/Compose 短跑有记录）  
+3. **500 并发**作为生产 / Admin 入口容量（`results-20260728.md` 仅为**绕过 Java 的引擎侧短跑**；真实入口见 `results-20260813.md`，OVERLOADED 拐点=100 / 在途上限 96）  
 4. **多小时**无资源泄漏 / soak  
 5. **托管云** K8s RTO/RPO SLA  
 6. **exactly-once** 端到端语义  

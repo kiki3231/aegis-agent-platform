@@ -28,6 +28,9 @@ import (
 
 const defaultLeaseTTL = 30 * time.Second
 
+// errEventPersistFailed AppendEvent 失败：事件未推送，流已发终态 ERROR。
+var errEventPersistFailed = errors.New("event persist failed")
+
 // EngineServer 实现 agentpb.AgentEngineServer
 type EngineServer struct {
 	agentpb.UnimplementedAgentEngineServer
@@ -291,14 +294,36 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 				status = agentpb.RunStatus_WAITING_CONFIRM
 				rs = runstatus.WaitingConfirm
 			}
-			_ = s.runs.AppendEvent(context.Background(), runstore.Event{
+			if err := s.runs.AppendEvent(context.Background(), runstore.Event{
 				RunID:     runID,
 				EventSeq:  n,
 				EventType: string(e.Type),
 				Data:      e.Data,
 				AgentName: e.AgentName,
 				RunStatus: rs,
-			})
+			}); err != nil {
+				metrics.EventPersistFailed.Inc()
+				slog.Error("event_persist_failed", "run_id", runID, "seq", n, "type", e.Type, "err", err)
+				if latest, gerr := s.runs.GetByID(context.Background(), runID); gerr == nil && !runstatus.Terminal(latest.Status) {
+					_ = s.runs.UpdateStatus(context.Background(), runID, latest.Status, runstatus.Failed, "EVENT_PERSIST_FAILED", err.Error())
+				}
+				payload, _ := json.Marshal(map[string]string{
+					"code":    "EVENT_PERSIST_FAILED",
+					"message": "事件落库失败，未推送该事件: " + err.Error(),
+				})
+				_ = stream.Send(&agentpb.AgentEvent{
+					SessionId:   e.SessionID,
+					Type:        agentpb.AgentEvent_ERROR,
+					Data:        string(payload),
+					TimestampMs: time.Now().UnixMilli(),
+					AgentName:   e.AgentName,
+					EventSeq:    n,
+					RunId:       runID,
+					RunStatus:   agentpb.RunStatus_FAILED,
+				})
+				sendDone <- errEventPersistFailed
+				return
+			}
 			if !shouldEmitSeq(n, resumeFrom) {
 				continue
 			}
@@ -382,6 +407,10 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 	if err := <-sendDone; err != nil {
 		if errors.Is(err, lease.ErrFenced) {
 			return s.sendError(stream, sessionID, runID, seq.Load(), "FENCED", "旧 owner 已被 fencing，停止写入")
+		}
+		if errors.Is(err, errEventPersistFailed) {
+			// 终态 ERROR 已在发送协程推送，勿重复 Send
+			return nil
 		}
 		return err
 	}
@@ -502,6 +531,23 @@ func (s *EngineServer) sendError(stream agentpb.AgentEngine_ChatServer, sessionI
 		RunId:       runID,
 		RunStatus:   agentpb.RunStatus_FAILED,
 	})
+}
+
+// DefinitionFromSnapshot 从 run.definition_snapshot（protojson）解析引擎侧定义。
+// 供恢复续跑与 Chat 路径共用。
+func DefinitionFromSnapshot(snap []byte) (*agentrt.Definition, error) {
+	if len(snap) == 0 {
+		return nil, errors.New("empty definition snapshot")
+	}
+	var pb agentpb.AgentDefinition
+	if err := protojson.Unmarshal(snap, &pb); err != nil {
+		return nil, err
+	}
+	def := convertDefinition(&pb)
+	if def == nil {
+		return nil, errors.New("invalid definition snapshot")
+	}
+	return def, nil
 }
 
 // ---- proto <-> 内部结构转换 ----

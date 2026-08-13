@@ -29,7 +29,7 @@ func TestScannerMarksStaleRunRecovering(t *testing.T) {
 		Runs: runs, Leases: leases, OwnerID: "engine-x",
 		StaleAge: -time.Hour, LeaseTTL: time.Second,
 	}
-	s.scanOnce(ctx)
+	s.scanOnce(ctx, nil)
 
 	got, err := runs.GetByID(ctx, r.ID)
 	if err != nil {
@@ -50,7 +50,7 @@ func TestScannerSkipsWhenLeaseHeld(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := &Scanner{Runs: runs, Leases: leases, OwnerID: "engine-x", StaleAge: -time.Hour, LeaseTTL: time.Second}
-	s.scanOnce(ctx)
+	s.scanOnce(ctx, nil)
 	got, _ := runs.GetByID(ctx, r.ID)
 	if got.Status != runstatus.Running {
 		t.Fatalf("should remain RUNNING, got %s", got.Status)

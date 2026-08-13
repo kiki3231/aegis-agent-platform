@@ -229,7 +229,11 @@ func main() {
 	defer scanCancel()
 	go (&recovery.Scanner{
 		Runs: runs, Leases: leaseMgr, OwnerID: ownerID,
-		StaleAge: cfg.LeaseTTL, Interval: 10 * time.Second, LeaseTTL: 5 * time.Second,
+		StaleAge: cfg.LeaseTTL, Interval: 10 * time.Second, LeaseTTL: cfg.LeaseTTL,
+		Resumer: &recovery.Resumer{
+			Runs: runs, Leases: leaseMgr, Runner: runner,
+			ParseDefinition: server.DefinitionFromSnapshot,
+		},
 	}).Run(scanCtx)
 
 	lis, err := net.Listen("tcp", cfg.GRPCAddr)

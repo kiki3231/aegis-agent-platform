@@ -176,11 +176,13 @@ func (r *ReactLoop) Run(ctx context.Context, opts Options, tools []*tool.Tool, h
 				convergedInjected = true
 			}
 
-			r.saveCheckpoint(ctx, opts.Checkpoints, runstore.CheckpointPreLLM, CheckpointPayload{
+			if err := r.saveCheckpoint(ctx, opts.Checkpoints, runstore.CheckpointPreLLM, CheckpointPayload{
 				Messages: msgs, Iteration: iter,
 				LastCallSig: lastCallSig, RepeatCount: repeatCount,
 				ConvergedInjected: convergedInjected, FencingToken: opts.FencingToken,
-			})
+			}); err != nil {
+				return nil, err
+			}
 
 			onChunk := func(c llm.StreamChunk) {
 				_ = EmitJSON(ctx, emitter, opts.SessionID, EventToken, opts.AgentName, map[string]string{"content": c.ContentDelta})
@@ -214,12 +216,14 @@ func (r *ReactLoop) Run(ctx context.Context, opts Options, tools []*tool.Tool, h
 				convergedInjected = true
 			}
 
-			r.saveCheckpoint(ctx, opts.Checkpoints, runstore.CheckpointPostLLM, CheckpointPayload{
+			if err := r.saveCheckpoint(ctx, opts.Checkpoints, runstore.CheckpointPostLLM, CheckpointPayload{
 				Messages:  append(msgs, llm.Message{Role: "assistant", Content: resp.Content, ToolCalls: resp.ToolCalls}),
 				Iteration: iter, ToolCalls: resp.ToolCalls,
 				LastCallSig: lastCallSig, RepeatCount: repeatCount,
 				ConvergedInjected: convergedInjected, FencingToken: opts.FencingToken,
-			})
+			}); err != nil {
+				return nil, err
+			}
 
 			if len(resp.ToolCalls) == 0 {
 				finalAnswer = resp.Content
@@ -252,11 +256,13 @@ func (r *ReactLoop) Run(ctx context.Context, opts Options, tools []*tool.Tool, h
 				continue
 			}
 			_ = pendingContent // 已在 CallLLM 发出 thought
-			r.saveCheckpoint(ctx, opts.Checkpoints, runstore.CheckpointPreTool, CheckpointPayload{
+			if err := r.saveCheckpoint(ctx, opts.Checkpoints, runstore.CheckpointPreTool, CheckpointPayload{
 				Messages: msgs, Iteration: iter, ToolCalls: pendingTools,
 				LastCallSig: lastCallSig, RepeatCount: repeatCount,
 				ConvergedInjected: convergedInjected, FencingToken: opts.FencingToken,
-			})
+			}); err != nil {
+				return nil, err
+			}
 
 			results, err := r.executeCalls(ctx, opts, pendingTools, toolByName, emitter)
 			if err != nil {
@@ -264,11 +270,13 @@ func (r *ReactLoop) Run(ctx context.Context, opts Options, tools []*tool.Tool, h
 			}
 			msgs = append(msgs, results...)
 
-			r.saveCheckpoint(ctx, opts.Checkpoints, runstore.CheckpointPostTool, CheckpointPayload{
+			if err := r.saveCheckpoint(ctx, opts.Checkpoints, runstore.CheckpointPostTool, CheckpointPayload{
 				Messages: msgs, Iteration: iter,
 				LastCallSig: lastCallSig, RepeatCount: repeatCount,
 				ConvergedInjected: convergedInjected, FencingToken: opts.FencingToken,
-			})
+			}); err != nil {
+				return nil, err
+			}
 
 			if repeatCount >= 2 && !convergedInjected {
 				msgs = append(msgs, convergeMessage())
