@@ -36,7 +36,11 @@ public class SecurityConfig {
                         // VIEWER：只读；DEVELOPER：变更；ADMIN：发布（方法级再收紧）
                         .requestMatchers(HttpMethod.GET, "/api/v1/agents/**", "/api/v1/tools/**", "/api/v1/mcp-servers/**")
                         .hasAnyRole("VIEWER", "DEVELOPER", "ADMIN")
-                        .requestMatchers(HttpMethod.POST, "/api/v1/chat")
+                        .requestMatchers(HttpMethod.POST, "/api/v1/chat", "/api/v1/chat/confirm", "/api/v1/sessions/*/cancel")
+                        .hasAnyRole("DEVELOPER", "ADMIN")
+                        .requestMatchers(HttpMethod.GET, "/api/v1/knowledge-bases", "/api/v1/knowledge-bases/**")
+                        .hasAnyRole("VIEWER", "DEVELOPER", "ADMIN")
+                        .requestMatchers(HttpMethod.POST, "/api/v1/knowledge-bases", "/api/v1/knowledge-bases/**")
                         .hasAnyRole("DEVELOPER", "ADMIN")
                         .requestMatchers(HttpMethod.POST, "/api/v1/agents", "/api/v1/tools", "/api/v1/mcp-servers")
                         .hasAnyRole("DEVELOPER", "ADMIN")

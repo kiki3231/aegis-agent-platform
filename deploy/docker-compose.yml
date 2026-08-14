@@ -79,6 +79,38 @@ services:
       timeout: 10s
       retries: 10
 
+  ingest:
+    build:
+      context: ../agent-ingest
+      dockerfile: Dockerfile
+    container_name: ap-ingest
+    environment:
+      KAFKA_BROKERS: kafka:9092
+      KAFKA_TOPIC_DOC_INGEST: ${KAFKA_TOPIC_DOC_INGEST:-doc.ingest}
+      KAFKA_GROUP_INGEST: ${KAFKA_GROUP_INGEST:-agent-ingest}
+      POSTGRES_DSN: postgres://agent:agent123@postgres:5432/agent_platform?sslmode=disable
+      METRICS_ADDR: ":9093"
+      CHUNK_MAX_RUNES: ${CHUNK_MAX_RUNES:-1200}
+      EMBED_BASE_URL: ${EMBED_BASE_URL:-}
+      EMBED_API_KEY: ${EMBED_API_KEY:-}
+      EMBED_MODEL: ${EMBED_MODEL:-text-embedding-3-small}
+      EMBED_DIMS: ${EMBED_DIMS:-1536}
+      EMBED_BATCH_SIZE: ${EMBED_BATCH_SIZE:-32}
+      EMBED_MODE: ${EMBED_MODE:-mock}
+    ports:
+      - "9093:9093"
+    depends_on:
+      kafka:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9093/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 15s
+
   prometheus:
     image: prom/prometheus:v3.13.1
     container_name: ap-prometheus

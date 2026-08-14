@@ -102,6 +102,11 @@
         </dependency>
 
         <dependency>
+            <groupId>org.apache.kafka</groupId>
+            <artifactId>kafka-clients</artifactId>
+        </dependency>
+
+        <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-test</artifactId>
             <scope>test</scope>
@@ -122,7 +127,7 @@
             <!--
               protobuf-maven-plugin 在中文路径下 protoc 会失败。
               Java gRPC 代码已预生成在 src/main/java/com/agentplatform/admin/grpc/。
-              修改 proto 后请手动执行，见 tips/maven-proto.md
+              修改 proto 后执行 make proto-java（CI Proto Drift 会校验），见 tips/maven-proto.md
             -->
         </plugins>
     </build>

@@ -1,6 +1,7 @@
 package com.agentplatform.admin.service;
 
 import com.agentplatform.admin.dto.ChatRequest;
+import com.agentplatform.admin.grpc.AgentEvent;
 import com.agentplatform.admin.service.chat.ChatCommandService;
 import com.agentplatform.admin.service.chat.ChatCommandService.ChatCommandException;
 import com.agentplatform.admin.service.chat.ChatCommandService.PreparedChat;
@@ -14,6 +15,7 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.function.Consumer;
 
 /**
  * Chat 编排入口：命令准备 → gRPC 流 → SSE 转发。
@@ -54,7 +56,12 @@ public class ChatBridgeService {
         PreparedChat prepared = null;
         try {
             prepared = commandService.prepare(req);
-            String answer = grpcClient.streamChat(prepared.request(), emitter, null);
+            final String persistSessionId = prepared.sessionId();
+            final String persistTraceId = prepared.traceId();
+            Consumer<AgentEvent> persist = prepared.resume()
+                    ? null
+                    : event -> commandService.persistReactEvent(persistSessionId, event, persistTraceId);
+            String answer = grpcClient.streamChat(prepared.request(), emitter, persist);
             commandService.saveAssistant(prepared.sessionId(), answer, prepared.traceId());
             sseRelay.sendSession(emitter, prepared.sessionId());
             emitter.complete();

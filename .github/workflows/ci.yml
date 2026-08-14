@@ -116,3 +116,51 @@ jobs:
 
       - name: Validate Compose
         run: docker compose -f deploy/docker-compose.yml config --quiet
+
+  proto-check:
+    name: Proto Drift
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: agent-engine/go.mod
+          cache-dependency-path: agent-engine/go.sum
+
+      - name: Install protoc and plugins
+        env:
+          PROTOC_VERSION: "29.3"
+          GRPC_JAVA_VERSION: "1.64.1"
+        run: |
+          set -euo pipefail
+          curl -sSL -o /tmp/protoc.zip \
+            "https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-linux-x86_64.zip"
+          sudo unzip -o /tmp/protoc.zip -d /usr/local
+          go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.11
+          go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
+          mkdir -p "$HOME/.local/bin"
+          curl -sSL -o "$HOME/.local/bin/protoc-gen-grpc-java" \
+            "https://repo1.maven.org/maven2/io/grpc/protoc-gen-grpc-java/${GRPC_JAVA_VERSION}/protoc-gen-grpc-java-${GRPC_JAVA_VERSION}-linux-x86_64.exe"
+          chmod +x "$HOME/.local/bin/protoc-gen-grpc-java"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "protoc $(protoc --version)"
+
+      - name: Regenerate and diff
+        env:
+          PROTOC_GEN_GRPC_JAVA: ${{ env.HOME }}/.local/bin/protoc-gen-grpc-java
+        run: |
+          set -euo pipefail
+          export PROTOC_GEN_GRPC_JAVA="${HOME}/.local/bin/protoc-gen-grpc-java"
+          make proto
+          git add -- agent-engine/api/agentpb \
+            agent-admin/src/main/java/com/agentplatform/admin/grpc
+          if ! git diff --cached --exit-code -- \
+              agent-engine/api/agentpb \
+              agent-admin/src/main/java/com/agentplatform/admin/grpc; then
+            echo "proto 生成物与仓库不一致。请在无中文路径环境执行 make proto 后提交。"
+            exit 1
+          fi

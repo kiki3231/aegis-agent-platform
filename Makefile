@@ -1,9 +1,14 @@
 # Windows 下可用 make（Git Bash / scoop 安装的 make），或直接复制命令手动执行
+# proto 生成：Windows 中文路径下本机 protoc 常失败，以 CI proto-check 为准（见 tips/maven-proto.md）
 
 PROTO_DIR := proto
 GO_OUT := agent-engine/api
+JAVA_PROTO_OUT := agent-admin/src/main/java
+PROTOC ?= protoc
+# CI 注入绝对路径；本地需指向 protoc-gen-grpc-java 可执行文件
+PROTOC_GEN_GRPC_JAVA ?=
 
-.PHONY: engine admin ingest proto-go
+.PHONY: engine admin ingest proto proto-go proto-java
 engine:
 	cd agent-engine && go run ./cmd
 
@@ -13,10 +18,22 @@ admin:
 ingest:
 	cd agent-ingest && go run ./cmd
 
+proto: proto-go proto-java
+
 proto-go:
-	protoc --proto_path=$(PROTO_DIR) \
+	$(PROTOC) --proto_path=$(PROTO_DIR) \
 		--go_out=$(GO_OUT) --go_opt=paths=source_relative --go_opt=Magent.proto=github.com/agent-platform/agent-engine/api/agentpb \
 		--go-grpc_out=$(GO_OUT) --go-grpc_opt=paths=source_relative --go-grpc_opt=Magent.proto=github.com/agent-platform/agent-engine/api/agentpb \
+		$(PROTO_DIR)/agent.proto
+
+proto-java:
+ifndef PROTOC_GEN_GRPC_JAVA
+	$(error PROTOC_GEN_GRPC_JAVA 未设置。CI 会注入；本地说明见 tips/maven-proto.md)
+endif
+	$(PROTOC) --proto_path=$(PROTO_DIR) \
+		--java_out=$(JAVA_PROTO_OUT) \
+		--grpc-java_out=$(JAVA_PROTO_OUT) \
+		--plugin=protoc-gen-grpc-java=$(PROTOC_GEN_GRPC_JAVA) \
 		$(PROTO_DIR)/agent.proto
 
 .PHONY: up

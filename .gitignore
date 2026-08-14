@@ -52,6 +52,10 @@ agent-engine/testdata/rag_eval/last_run/
 # Local drill dumps / loadtest JSON blobs (records under docs/ are tracked)
 artifacts/
 
+# Engine module-root curl/httpie scratch (tokens, bodies, responses)
+/agent-engine/*.json
+/agent-engine/*.txt
+
 # Internal working docs: kept on disk, deliberately untracked.
 # Reason: roadmap / session handoff / self-assessment describe internal intent
 # and known weaknesses, and must never reach a public repo.

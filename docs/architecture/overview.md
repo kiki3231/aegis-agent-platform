@@ -100,12 +100,12 @@ end note
 
 | 组件 | 负责 | 不负责 |
 | --- | --- | --- |
-| **agent-admin** | 鉴权、Agent 配置发布、SSE 入口、Outbox→etcd | 不跑 ReAct / 不持有 run lease |
+| **agent-admin** | 鉴权、Agent 配置发布、SSE 入口、HITL REST、知识库上传、Outbox→etcd | 不跑 ReAct / 不持有 run lease |
 | **agent-engine** | run 状态机、lease、检查点、工具/MCP/RAG、委派 | 不对外暴露业务 REST CRUD |
 | **PostgreSQL** | 持久化事实源（run / event / checkpoint / 审计 / 向量） | 不承担分布式锁 |
 | **Redis** | lease+fencing、限流、幂等去重辅助 | 故障时 **不**降级为无锁执行 |
 | **etcd** | 动态工具目录；watch 中断后可全量同步 | 不存 run 事件 |
-| **Kafka + ingest** | 知识库异步入库 | 故障不得拖垮核心 Chat（设计目标；Compose 默认未挂 ingest） |
+| **Kafka + ingest** | 知识库异步入库（Compose 服务 `ingest`，`:9093/healthz`） | 故障不得拖垮核心 Chat；PDF/Word 未做 |
 | **Envoy** | 双 Engine gRPC LB（本机 Compose） | 默认明文；无 TLS 终结 / CA 轮换 |
 
 ## 部署视图（本机验证拓扑）
