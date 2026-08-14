@@ -32,11 +32,33 @@ class RoleMatrixTest {
         assertTrue(canChat(PlatformRole.ADMIN));
     }
 
+    @Test
+    void hitlAndKbWriteRequireDeveloperOrAdmin() {
+        assertFalse(canMutateHitlOrKb(PlatformRole.VIEWER));
+        assertTrue(canMutateHitlOrKb(PlatformRole.DEVELOPER));
+        assertTrue(canMutateHitlOrKb(PlatformRole.ADMIN));
+    }
+
+    @Test
+    void kbReadAllowsViewer() {
+        assertTrue(canReadKb(PlatformRole.VIEWER));
+        assertTrue(canReadKb(PlatformRole.DEVELOPER));
+        assertTrue(canReadKb(PlatformRole.ADMIN));
+    }
+
     private static boolean canPublish(PlatformRole role) {
         return role == PlatformRole.ADMIN;
     }
 
     private static boolean canChat(PlatformRole role) {
         return role == PlatformRole.DEVELOPER || role == PlatformRole.ADMIN;
+    }
+
+    private static boolean canMutateHitlOrKb(PlatformRole role) {
+        return role == PlatformRole.DEVELOPER || role == PlatformRole.ADMIN;
+    }
+
+    private static boolean canReadKb(PlatformRole role) {
+        return role == PlatformRole.VIEWER || role == PlatformRole.DEVELOPER || role == PlatformRole.ADMIN;
     }
 }

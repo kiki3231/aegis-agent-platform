@@ -16,7 +16,11 @@
     label { display:block; font-size:12px; color:var(--muted); margin-bottom:4px; }
     input, select, textarea { width:100%; background:#12151c; border:1px solid #2a2f3a; color:var(--text); border-radius:6px; padding:8px; margin-bottom:12px; font-size:13px; }
     button { background:var(--accent); color:#fff; border:none; border-radius:6px; padding:10px 16px; cursor:pointer; font-size:13px; width:100%; }
+    button.secondary { background:#3a4154; margin-top:8px; }
+    button.tiny { width:auto; padding:4px 10px; font-size:12px; margin-right:6px; margin-top:6px; }
+    button.deny { background:#8b3a3a; }
     button:disabled { opacity:.5; cursor:not-allowed; }
+    .evt.confirm_request { border-color:#f0a500; }
     #events { flex:1; overflow:auto; padding:16px; font-family:Consolas,monospace; font-size:12px; line-height:1.6; }
     .evt { margin-bottom:8px; padding:8px 10px; border-radius:6px; background:#12151c; border-left:3px solid #2a2f3a; }
     .evt.thought { border-color:#7c6fef; }
@@ -41,10 +45,15 @@
     <input id="agentId" type="number" value="1"/>
     <label>Session ID（留空自动创建）</label>
     <input id="sessionId" placeholder="可选"/>
+    <label>Dev 用户（换票）</label>
+    <input id="username" value="developer"/>
+    <label>Dev 密码</label>
+    <input id="password" type="password" value="developer"/>
     <label>消息</label>
     <textarea id="message" rows="4">帮我算一下 (2+3)*4</textarea>
     <button id="sendBtn" onclick="sendChat()">发送</button>
-    <p class="hint">需先启动 Go 引擎(:50051) 与 Java 后台(:8080)，并在 DB 中创建并发布 Agent。</p>
+    <button class="secondary" id="cancelBtn" onclick="cancelSession()">取消会话</button>
+    <p class="hint">需 Engine(:50051) + Admin，且 Agent 已发布。Chat 需 JWT（本页会自动换票）。危险工具会弹出确认按钮。</p>
   </aside>
   <section>
     <div id="events"></div>
@@ -54,6 +63,26 @@
 <script>
   let currentSession = '';
   let answerBuf = '';
+  let accessToken = '';
+  let sawDone = false;
+
+  async function ensureToken() {
+    const username = document.getElementById('username').value.trim() || 'developer';
+    const password = document.getElementById('password').value || 'developer';
+    const resp = await fetch('/api/v1/auth/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password })
+    });
+    if (!resp.ok) {
+      const t = await resp.text();
+      throw new Error('换票失败 HTTP ' + resp.status + ': ' + t);
+    }
+    const data = await resp.json();
+    if (!data.access_token) throw new Error('换票响应无 access_token');
+    accessToken = data.access_token;
+    return accessToken;
+  }
 
   async function sendChat() {
     const btn = document.getElementById('sendBtn');
@@ -61,40 +90,71 @@
     document.getElementById('events').innerHTML = '';
     document.getElementById('answer').textContent = '';
     answerBuf = '';
+    sawDone = false;
 
-    const body = {
-      agentId: Number(document.getElementById('agentId').value),
-      sessionId: document.getElementById('sessionId').value || currentSession || null,
-      message: document.getElementById('message').value
-    };
+    try {
+      await ensureToken();
 
-    const resp = await fetch('/api/v1/chat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Accept': 'text/event-stream' },
-      body: JSON.stringify(body)
-    });
+      const body = {
+        agentId: Number(document.getElementById('agentId').value),
+        sessionId: document.getElementById('sessionId').value || currentSession || null,
+        message: document.getElementById('message').value
+      };
 
-    const reader = resp.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    let eventName = 'message';
+      const resp = await fetch('/api/v1/chat', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'text/event-stream',
+          'Authorization': 'Bearer ' + accessToken
+        },
+        body: JSON.stringify(body)
+      });
 
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop();
-      for (const line of lines) {
-        if (line.startsWith('event:')) {
-          eventName = line.slice(6).trim();
-        } else if (line.startsWith('data:')) {
-          const data = line.slice(5).trim();
-          handleEvent(eventName, data);
+      if (!resp.ok) {
+        const t = await resp.text();
+        handleEvent('error', JSON.stringify({ code: 'HTTP_' + resp.status, message: t || resp.statusText }));
+        document.getElementById('answer').textContent = '请求失败 HTTP ' + resp.status;
+        return;
+      }
+      if (!resp.body) {
+        handleEvent('error', JSON.stringify({ code: 'NO_BODY', message: '响应无 body（可能被鉴权拦截）' }));
+        return;
+      }
+
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let eventName = 'message';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop();
+        for (const line of lines) {
+          if (line.startsWith('event:')) {
+            eventName = line.slice(6).trim();
+          } else if (line.startsWith('data:')) {
+            const data = line.slice(5).trim();
+            handleEvent(eventName, data);
+          }
         }
       }
+    } catch (e) {
+      // SseEmitter.complete() 后浏览器常把正常关流报成 network error；已有 done 则忽略
+      const msg = String(e && e.message ? e.message : e);
+      if (sawDone && /network error|Failed to fetch|Load failed|networkerror/i.test(msg)) {
+        return;
+      }
+      handleEvent('error', JSON.stringify({ code: 'CLIENT', message: msg }));
+      if (!answerBuf) {
+        document.getElementById('answer').textContent = msg;
+      }
+    } finally {
+      btn.disabled = false;
     }
-    btn.disabled = false;
   }
 
   function handleEvent(type, data) {
@@ -112,6 +172,7 @@
       return;
     }
     if (type === 'done') {
+      sawDone = true;
       const obj = JSON.parse(data);
       if (obj.final_answer) {
         document.getElementById('answer').textContent = obj.final_answer;
@@ -120,8 +181,61 @@
     const div = document.createElement('div');
     div.className = 'evt ' + type;
     div.innerHTML = `<span class="evt-type">${type}</span> ${escapeHtml(data)}`;
+    if (type === 'confirm_request') {
+      try {
+        const obj = JSON.parse(data);
+        const callId = obj.call_id || '';
+        const bar = document.createElement('div');
+        const ok = document.createElement('button');
+        ok.className = 'tiny';
+        ok.textContent = '批准 ' + (obj.tool || callId);
+        ok.onclick = () => confirmTool(callId, true, '');
+        const no = document.createElement('button');
+        no.className = 'tiny deny';
+        no.textContent = '拒绝';
+        no.onclick = () => confirmTool(callId, false, 'user denied from debug.html');
+        bar.appendChild(ok);
+        bar.appendChild(no);
+        div.appendChild(bar);
+      } catch (e) { /* ignore malformed */ }
+    }
     el.appendChild(div);
     el.scrollTop = el.scrollHeight;
+  }
+
+  async function confirmTool(callId, approved, reason) {
+    await ensureToken();
+    const sessionId = document.getElementById('sessionId').value || currentSession;
+    const resp = await fetch('/api/v1/chat/confirm', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer ' + accessToken
+      },
+      body: JSON.stringify({ sessionId, callId, approved, reason })
+    });
+    if (!resp.ok) {
+      handleEvent('error', JSON.stringify({ code: 'CONFIRM_' + resp.status, message: await resp.text() }));
+    }
+  }
+
+  async function cancelSession() {
+    const sessionId = document.getElementById('sessionId').value || currentSession;
+    if (!sessionId) {
+      handleEvent('error', JSON.stringify({ code: 'NO_SESSION', message: '没有 sessionId' }));
+      return;
+    }
+    await ensureToken();
+    const resp = await fetch('/api/v1/sessions/' + encodeURIComponent(sessionId) + '/cancel', {
+      method: 'POST',
+      headers: { 'Authorization': 'Bearer ' + accessToken }
+    });
+    if (!resp.ok) {
+      handleEvent('error', JSON.stringify({ code: 'CANCEL_' + resp.status, message: await resp.text() }));
+      return;
+    }
+    handleEvent('session', JSON.stringify({ session_id: sessionId }));
+    handleEvent('error', JSON.stringify({ code: 'CANCELLED', message: '已请求取消 ' + sessionId }));
   }
 
   function escapeHtml(s) {

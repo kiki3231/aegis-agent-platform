@@ -47,6 +47,11 @@ agent:
     executor-core-size: ${CHAT_EXECUTOR_CORE:4}
     executor-max-size: ${CHAT_EXECUTOR_MAX:32}
     executor-queue-size: ${CHAT_EXECUTOR_QUEUE:64}
+  kafka:
+    # 本机 Admin → Compose Kafka EXTERNAL 监听；容器内应改为 kafka:9092
+    brokers: ${KAFKA_BROKERS:localhost:9094}
+    topic-doc-ingest: ${KAFKA_TOPIC_DOC_INGEST:doc.ingest}
+    send-timeout-seconds: ${KAFKA_SEND_TIMEOUT_SECONDS:10}
   security:
     jwt:
       # 本地默认值仅供开发；生产必须通过 JWT_SECRET 注入长随机串

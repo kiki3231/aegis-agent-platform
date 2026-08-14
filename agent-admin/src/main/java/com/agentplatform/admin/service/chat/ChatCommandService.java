@@ -5,6 +5,7 @@ import com.agentplatform.admin.entity.AgentVersionEntity;
 import com.agentplatform.admin.entity.MessageEntity;
 import com.agentplatform.admin.entity.SessionEntity;
 import com.agentplatform.admin.grpc.AgentDefinition;
+import com.agentplatform.admin.grpc.AgentEvent;
 import com.agentplatform.admin.grpc.AgentRequest;
 import com.agentplatform.admin.grpc.HistoryMessage;
 import com.agentplatform.admin.grpc.WorkerRef;
@@ -21,7 +22,9 @@ import org.springframework.stereotype.Service;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -111,6 +114,27 @@ public class ChatCommandService {
         saveMessage(sessionId, "assistant", answer, null, null, traceId);
     }
 
+    /**
+     * 将 ReAct 中间事件落 messages 表，供后续轮次 {@link #buildHistory} 回放。
+     * 续传路径不应调用（事件会重放，避免重复行）。
+     */
+    public void persistReactEvent(String sessionId, AgentEvent event, String traceId) {
+        if (sessionId == null || sessionId.isBlank() || event == null) {
+            return;
+        }
+        try {
+            switch (event.getType()) {
+                case TOOL_CALL -> persistToolCall(sessionId, event.getData(), traceId);
+                case TOOL_RESULT -> persistToolResult(sessionId, event.getData(), traceId);
+                default -> {
+                    // thought / token / confirm / done / error 不作为 history 中间轮次
+                }
+            }
+        } catch (Exception e) {
+            log.error("react_event_persist_failed type={} err={}", event.getType(), e.toString());
+        }
+    }
+
     public void unlock(String key) {
         try {
             redis.delete(key);
@@ -140,23 +164,120 @@ public class ChatCommandService {
         sessionRepo.save(s);
     }
 
-    private List<HistoryMessage> buildHistory(String sessionId) {
+    List<HistoryMessage> buildHistory(String sessionId) {
         List<HistoryMessage> out = new ArrayList<>();
         for (MessageEntity m : messageRepo.findBySessionIdOrderByIdAsc(sessionId)) {
-            if ("user".equals(m.getRole()) || "assistant".equals(m.getRole()) || "tool".equals(m.getRole())) {
-                HistoryMessage.Builder b = HistoryMessage.newBuilder()
-                        .setRole(m.getRole())
-                        .setContent(m.getContent() != null ? m.getContent() : "");
-                if (m.getToolCalls() != null) {
-                    b.setToolCallsJson(m.getToolCalls());
-                }
-                out.add(b.build());
+            if (!("user".equals(m.getRole()) || "assistant".equals(m.getRole()) || "tool".equals(m.getRole()))) {
+                continue;
+            }
+            HistoryMessage next = toHistoryMessage(m);
+            if (isAssistantToolCalls(next) && !out.isEmpty() && isAssistantToolCalls(out.get(out.size() - 1))) {
+                HistoryMessage merged = mergeAssistantToolCalls(out.get(out.size() - 1), next);
+                out.set(out.size() - 1, merged);
+            } else {
+                out.add(next);
             }
         }
         if (!out.isEmpty() && "user".equals(out.get(out.size() - 1).getRole())) {
             out.remove(out.size() - 1);
         }
         return out;
+    }
+
+    private HistoryMessage toHistoryMessage(MessageEntity m) {
+        HistoryMessage.Builder b = HistoryMessage.newBuilder()
+                .setRole(m.getRole())
+                .setContent(m.getContent() != null ? m.getContent() : "");
+        if (m.getToolCalls() != null && !m.getToolCalls().isBlank()) {
+            b.setToolCallsJson(m.getToolCalls());
+        }
+        String callId = extractToolCallId(m);
+        if (callId != null && !callId.isBlank()) {
+            b.setToolCallId(callId);
+        }
+        return b.build();
+    }
+
+    private static boolean isAssistantToolCalls(HistoryMessage m) {
+        return "assistant".equals(m.getRole())
+                && (m.getContent() == null || m.getContent().isBlank())
+                && m.getToolCallsJson() != null
+                && !m.getToolCallsJson().isBlank();
+    }
+
+    private HistoryMessage mergeAssistantToolCalls(HistoryMessage a, HistoryMessage b) {
+        try {
+            JsonNode left = mapper.readTree(a.getToolCallsJson());
+            JsonNode right = mapper.readTree(b.getToolCallsJson());
+            if (!left.isArray() || !right.isArray()) {
+                return b;
+            }
+            var arr = mapper.createArrayNode();
+            left.forEach(arr::add);
+            right.forEach(arr::add);
+            return a.toBuilder().setToolCallsJson(mapper.writeValueAsString(arr)).build();
+        } catch (Exception e) {
+            log.warn("tool_calls_merge_failed err={}", e.toString());
+            return b;
+        }
+    }
+
+    private String extractToolCallId(MessageEntity m) {
+        if (!"tool".equals(m.getRole()) || m.getToolResults() == null || m.getToolResults().isBlank()) {
+            return null;
+        }
+        try {
+            JsonNode n = mapper.readTree(m.getToolResults());
+            if (n.hasNonNull("call_id")) {
+                return n.get("call_id").asText();
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    private void persistToolCall(String sessionId, String data, String traceId) throws Exception {
+        JsonNode payload = mapper.readTree(data != null ? data : "{}");
+        String callId = text(payload, "call_id");
+        String tool = text(payload, "tool");
+        if (callId == null || callId.isBlank() || tool == null || tool.isBlank()) {
+            log.warn("tool_call_event_missing_fields");
+            return;
+        }
+        String args = argumentsAsJsonString(payload.get("arguments"));
+        Map<String, Object> fn = new LinkedHashMap<>();
+        fn.put("name", tool);
+        fn.put("arguments", args);
+        Map<String, Object> call = new LinkedHashMap<>();
+        call.put("id", callId);
+        call.put("type", "function");
+        call.put("function", fn);
+        saveMessage(sessionId, "assistant", "", mapper.writeValueAsString(List.of(call)), null, traceId);
+    }
+
+    private void persistToolResult(String sessionId, String data, String traceId) throws Exception {
+        JsonNode payload = mapper.readTree(data != null ? data : "{}");
+        String callId = text(payload, "call_id");
+        if (callId == null || callId.isBlank()) {
+            log.warn("tool_result_event_missing_call_id");
+            return;
+        }
+        String content = "";
+        if (payload.has("result") && !payload.get("result").isNull()) {
+            JsonNode result = payload.get("result");
+            content = result.isTextual() ? result.asText() : result.toString();
+        }
+        saveMessage(sessionId, "tool", content, null, data, traceId);
+    }
+
+    private String argumentsAsJsonString(JsonNode arguments) throws Exception {
+        if (arguments == null || arguments.isNull() || arguments.isMissingNode()) {
+            return "{}";
+        }
+        if (arguments.isTextual()) {
+            return arguments.asText();
+        }
+        return mapper.writeValueAsString(arguments);
     }
 
     private AgentDefinition toProtoDefinition(AgentVersionEntity v) {

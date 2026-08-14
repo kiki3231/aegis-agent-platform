@@ -1,8 +1,11 @@
 package com.agentplatform.admin.controller;
 
 import com.agentplatform.admin.dto.ChatRequest;
+import com.agentplatform.admin.dto.ConfirmToolRequest;
 import com.agentplatform.admin.service.ChatBridgeService;
+import com.agentplatform.admin.service.chat.ChatGrpcClient;
 import org.springframework.http.MediaType;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
@@ -10,14 +13,18 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import java.util.Map;
+
 @RestController
 @RequestMapping("/api/v1")
 public class ChatController {
 
     private final ChatBridgeService chatBridgeService;
+    private final ChatGrpcClient grpcClient;
 
-    public ChatController(ChatBridgeService chatBridgeService) {
+    public ChatController(ChatBridgeService chatBridgeService, ChatGrpcClient grpcClient) {
         this.chatBridgeService = chatBridgeService;
+        this.grpcClient = grpcClient;
     }
 
     /**
@@ -29,6 +36,24 @@ public class ChatController {
             @RequestHeader(value = "Last-Event-ID", required = false) String lastEventId) {
         applyLastEventId(req, lastEventId);
         return chatBridgeService.chat(req);
+    }
+
+    /** 危险工具 HITL：将用户决定转 unary gRPC ConfirmToolCall。 */
+    @PostMapping("/chat/confirm")
+    public Map<String, Object> confirm(@RequestBody ConfirmToolRequest req) {
+        grpcClient.confirmToolCall(
+                req.getSessionId(),
+                req.getCallId(),
+                req.isApproved(),
+                req.getReason());
+        return Map.of("ok", true);
+    }
+
+    /** 用户主动终止：unary gRPC CancelSession。 */
+    @PostMapping("/sessions/{id}/cancel")
+    public Map<String, Object> cancel(@PathVariable("id") String sessionId) {
+        grpcClient.cancelSession(sessionId);
+        return Map.of("ok", true, "session_id", sessionId);
     }
 
     static void applyLastEventId(ChatRequest req, String lastEventId) {
