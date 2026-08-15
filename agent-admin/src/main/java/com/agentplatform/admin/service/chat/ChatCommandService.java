@@ -39,25 +39,27 @@ public class ChatCommandService {
     private final MessageRepository messageRepo;
     private final AgentService agentService;
     private final StringRedisTemplate redis;
+    private final ObjectMapper mapper;
     private final long lockTtlSeconds;
-    private final ObjectMapper mapper = new ObjectMapper();
 
     public ChatCommandService(SessionRepository sessionRepo,
                               MessageRepository messageRepo,
                               AgentService agentService,
                               StringRedisTemplate redis,
+                              ObjectMapper mapper,
                               @Value("${agent.chat.session-lock-ttl-seconds:120}") long lockTtlSeconds) {
         this.sessionRepo = sessionRepo;
         this.messageRepo = messageRepo;
         this.agentService = agentService;
         this.redis = redis;
+        this.mapper = mapper;
         this.lockTtlSeconds = lockTtlSeconds;
     }
 
     public PreparedChat prepare(ChatRequest req) {
         String sessionId = req.getSessionId();
         if (sessionId == null || sessionId.isBlank()) {
-            sessionId = UUID.randomUUID().toString().replace("-", "");
+            sessionId = compactUuid();
         }
         boolean isResume = req.getResumeFromSeq() != null && req.getResumeFromSeq() > 0;
         String lockKey = "session:lock:" + sessionId;
@@ -77,9 +79,9 @@ public class ChatCommandService {
                 saveMessage(sessionId, "user", req.getMessage(), null, null, null);
             }
 
-            String traceId = UUID.randomUUID().toString().replace("-", "");
+            String traceId = compactUuid();
             String requestId = (req.getRequestId() == null || req.getRequestId().isBlank())
-                    ? UUID.randomUUID().toString().replace("-", "")
+                    ? compactUuid()
                     : req.getRequestId();
 
             AgentRequest.Builder grpcBuilder = AgentRequest.newBuilder()
@@ -98,9 +100,6 @@ public class ChatCommandService {
                 grpcBuilder.setResumeFromSeq(req.getResumeFromSeq());
             }
             return new PreparedChat(sessionId, lockKey, traceId, isResume, grpcBuilder.build());
-        } catch (ChatCommandException e) {
-            unlock(lockKey);
-            throw e;
         } catch (RuntimeException e) {
             unlock(lockKey);
             throw e;
@@ -431,6 +430,10 @@ public class ChatCommandService {
         m.setToolResults(toolResults);
         m.setTraceId(traceId);
         messageRepo.save(m);
+    }
+
+    private static String compactUuid() {
+        return UUID.randomUUID().toString().replace("-", "");
     }
 
     public record PreparedChat(String sessionId, String lockKey, String traceId, boolean resume, AgentRequest request) {}

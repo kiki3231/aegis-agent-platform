@@ -27,24 +27,25 @@ public class ChatGrpcClient {
 
     private static final Logger log = LoggerFactory.getLogger(ChatGrpcClient.class);
 
-    private final ManagedChannel channel;
     private final ChatSseRelay sseRelay;
+    private final AgentEngineGrpc.AgentEngineStub asyncStub;
+    private final AgentEngineGrpc.AgentEngineBlockingStub blockingStub;
 
     public ChatGrpcClient(ManagedChannel channel, ChatSseRelay sseRelay) {
-        this.channel = channel;
         this.sseRelay = sseRelay;
+        this.asyncStub = AgentEngineGrpc.newStub(channel);
+        this.blockingStub = AgentEngineGrpc.newBlockingStub(channel);
     }
 
     /**
      * 订阅引擎事件流，转发 SSE；返回最终回答（可能为空）。
      */
     public String streamChat(AgentRequest request, SseEmitter emitter, Consumer<AgentEvent> onEvent) throws InterruptedException {
-        AgentEngineGrpc.AgentEngineStub stub = AgentEngineGrpc.newStub(channel);
         CountDownLatch done = new CountDownLatch(1);
         AtomicReference<String> finalAnswer = new AtomicReference<>("");
         AtomicReference<Throwable> error = new AtomicReference<>();
 
-        stub.chat(request, new StreamObserver<>() {
+        asyncStub.chat(request, new StreamObserver<>() {
             @Override
             public void onNext(AgentEvent event) {
                 sseRelay.sendEvent(emitter, event);
@@ -85,7 +86,7 @@ public class ChatGrpcClient {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "sessionId 必填");
         }
         try {
-            AgentEngineGrpc.newBlockingStub(channel)
+            blockingStub
                     .withDeadlineAfter(10, TimeUnit.SECONDS)
                     .cancelSession(SessionRef.newBuilder().setSessionId(sessionId.trim()).build());
         } catch (ResponseStatusException e) {
@@ -103,7 +104,7 @@ public class ChatGrpcClient {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "callId 必填");
         }
         try {
-            AgentEngineGrpc.newBlockingStub(channel)
+            blockingStub
                     .withDeadlineAfter(10, TimeUnit.SECONDS)
                     .confirmToolCall(ToolConfirmation.newBuilder()
                             .setSessionId(sessionId.trim())

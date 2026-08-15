@@ -6,6 +6,7 @@ import com.agentplatform.admin.grpc.HistoryMessage;
 import com.agentplatform.admin.repository.MessageRepository;
 import com.agentplatform.admin.repository.SessionRepository;
 import com.agentplatform.admin.service.AgentService;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -34,7 +35,7 @@ class ChatCommandServiceHistoryTest {
 
     @BeforeEach
     void setUp() {
-        svc = new ChatCommandService(sessionRepo, messageRepo, agentService, null, 120);
+        svc = new ChatCommandService(sessionRepo, messageRepo, agentService, null, new ObjectMapper(), 120);
         when(messageRepo.save(any(MessageEntity.class))).thenAnswer(inv -> {
             MessageEntity m = inv.getArgument(0);
             m.setId((long) stored.size() + 1);

@@ -7,6 +7,10 @@ import (
 	"time"
 )
 
+type tokenPayload struct {
+	Content string `json:"content"`
+}
+
 // EventType 与 proto AgentEvent.EventType 对齐
 type EventType string
 
@@ -42,6 +46,16 @@ func (f EmitterFunc) Emit(ctx context.Context, e Event) error { return f(ctx, e)
 // EmitJSON 便捷方法：payload 序列化后发射
 func EmitJSON(ctx context.Context, em Emitter, sessionID string, t EventType, agentName string, payload any) error {
 	data, _ := json.Marshal(payload)
+	return emitRaw(ctx, em, sessionID, t, agentName, data)
+}
+
+// EmitToken 流式 TOKEN 热路径：定型结构体，避免 map 反射。
+func EmitToken(ctx context.Context, em Emitter, sessionID, agentName, delta string) error {
+	data, _ := json.Marshal(tokenPayload{Content: delta})
+	return emitRaw(ctx, em, sessionID, EventToken, agentName, data)
+}
+
+func emitRaw(ctx context.Context, em Emitter, sessionID string, t EventType, agentName string, data []byte) error {
 	return em.Emit(ctx, Event{
 		SessionID:   sessionID,
 		Type:        t,
@@ -84,10 +98,12 @@ func (h *ConfirmHub) Wait(ctx context.Context, sessionID, callID string, timeout
 		h.mu.Unlock()
 	}()
 
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
 	select {
 	case d := <-ch:
 		return d
-	case <-time.After(timeout):
+	case <-timer.C:
 		return ConfirmDecision{Approved: false, Reason: "确认等待超时，已自动拒绝"}
 	case <-ctx.Done():
 		return ConfirmDecision{Approved: false, Reason: "会话已取消"}

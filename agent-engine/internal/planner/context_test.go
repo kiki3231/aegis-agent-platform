@@ -56,3 +56,26 @@ func TestCompactOverBudget(t *testing.T) {
 		t.Errorf("保护区消息不应被压缩")
 	}
 }
+
+func TestClipUTF8AndShortCircuit(t *testing.T) {
+	if got := clip("你好世界", 2); got != "你好..." {
+		t.Fatalf("中文截断: %q", got)
+	}
+	s := "hello"
+	if clip(s, 10) != s {
+		t.Fatal("未超长应返回原串")
+	}
+	if clip("🙂🙂🙂", 2) != "🙂🙂..." {
+		t.Fatalf("emoji 截断: %q", clip("🙂🙂🙂", 2))
+	}
+}
+
+func TestEstimateTokensNoAllocSemantics(t *testing.T) {
+	msgs := []llm.Message{
+		{Role: "user", Content: "你好世界hello"},
+		{Role: "assistant", ToolCalls: []llm.ToolCall{{Function: llm.FunctionCall{Name: "calculator", Arguments: `{"e":"1+1"}`}}}},
+	}
+	if EstimateTokens(msgs) <= 0 {
+		t.Fatal("估算应为正")
+	}
+}
