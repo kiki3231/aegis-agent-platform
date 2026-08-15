@@ -24,11 +24,12 @@ public class AgentService {
 
     private final AgentRepository agentRepo;
     private final AgentVersionRepository versionRepo;
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper;
 
-    public AgentService(AgentRepository agentRepo, AgentVersionRepository versionRepo) {
+    public AgentService(AgentRepository agentRepo, AgentVersionRepository versionRepo, ObjectMapper mapper) {
         this.agentRepo = agentRepo;
         this.versionRepo = versionRepo;
+        this.mapper = mapper;
     }
 
     public List<AgentEntity> listAgents() {

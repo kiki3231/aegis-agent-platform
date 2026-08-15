@@ -40,7 +40,6 @@ type Options struct {
 	Resume *ResumeState
 }
 
-// TokenBudget 跨 Agent 共享的 token 预算（supervisor 场景硬约束）
 // TokenBudget 跨 Agent 共享的 token 预算（supervisor 场景硬约束；并发安全）。
 type TokenBudget struct {
 	Limit int
@@ -185,7 +184,7 @@ func (r *ReactLoop) Run(ctx context.Context, opts Options, tools []*tool.Tool, h
 			}
 
 			onChunk := func(c llm.StreamChunk) {
-				_ = EmitJSON(ctx, emitter, opts.SessionID, EventToken, opts.AgentName, map[string]string{"content": c.ContentDelta})
+				_ = EmitToken(ctx, emitter, opts.SessionID, opts.AgentName, c.ContentDelta)
 			}
 			llmCtx, llmSpan := otelx.Start(ctx, otelx.SpanLLMCall,
 				attribute.String("llm.model", opts.Model),
@@ -198,15 +197,11 @@ func (r *ReactLoop) Run(ctx context.Context, opts Options, tools []*tool.Tool, h
 				Tools:       effectiveSchemas,
 				Temperature: opts.Temperature,
 			}, onChunk)
-			llmDur := time.Since(llmStart).Seconds()
+			observeLLM(err, time.Since(llmStart).Seconds())
 			otelx.End(llmSpan, err)
 			if err != nil {
-				metrics.LLMCalls.WithLabelValues("error").Inc()
-				metrics.LLMCallDuration.WithLabelValues("error").Observe(llmDur)
 				return nil, fmt.Errorf("LLM 调用失败(第%d轮): %w", iter, err)
 			}
-			metrics.LLMCalls.WithLabelValues("ok").Inc()
-			metrics.LLMCallDuration.WithLabelValues("ok").Observe(llmDur)
 			totalUsage.PromptTokens += resp.Usage.PromptTokens
 			totalUsage.CompletionTokens += resp.Usage.CompletionTokens
 			totalUsage.TotalTokens += resp.Usage.TotalTokens
@@ -298,17 +293,13 @@ func (r *ReactLoop) Run(ctx context.Context, opts Options, tools []*tool.Tool, h
 				Messages:    append(msgs, convergeMessage()),
 				Temperature: opts.Temperature,
 			}, func(c llm.StreamChunk) {
-				_ = EmitJSON(ctx, emitter, opts.SessionID, EventToken, opts.AgentName, map[string]string{"content": c.ContentDelta})
+				_ = EmitToken(ctx, emitter, opts.SessionID, opts.AgentName, c.ContentDelta)
 			})
-			llmDur := time.Since(llmStart).Seconds()
+			observeLLM(err, time.Since(llmStart).Seconds())
 			otelx.End(llmSpan, err)
 			if err != nil {
-				metrics.LLMCalls.WithLabelValues("error").Inc()
-				metrics.LLMCallDuration.WithLabelValues("error").Observe(llmDur)
 				return nil, fmt.Errorf("收敛调用失败: %w", err)
 			}
-			metrics.LLMCalls.WithLabelValues("ok").Inc()
-			metrics.LLMCallDuration.WithLabelValues("ok").Observe(llmDur)
 			totalUsage.PromptTokens += resp.Usage.PromptTokens
 			totalUsage.CompletionTokens += resp.Usage.CompletionTokens
 			totalUsage.TotalTokens += resp.Usage.TotalTokens
@@ -426,11 +417,22 @@ func messageHasAssistantToolCalls(msgs []llm.Message, calls []llm.ToolCall) bool
 	return callsSignature(last.ToolCalls) == callsSignature(calls)
 }
 
+func observeLLM(err error, seconds float64) {
+	label := "ok"
+	if err != nil {
+		label = "error"
+	}
+	metrics.LLMCalls.WithLabelValues(label).Inc()
+	metrics.LLMCallDuration.WithLabelValues(label).Observe(seconds)
+}
+
 func callsSignature(calls []llm.ToolCall) string {
 	h := sha256.New()
 	for _, c := range calls {
 		h.Write([]byte(c.Function.Name))
+		h.Write([]byte{0})
 		h.Write([]byte(c.Function.Arguments))
+		h.Write([]byte{0})
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }

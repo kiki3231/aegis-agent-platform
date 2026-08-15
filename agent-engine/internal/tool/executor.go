@@ -160,12 +160,14 @@ func (e *Executor) ExecuteCall(ctx context.Context, meta CallMeta, t *Tool, argu
 	for i := 0; i < attempts; i++ {
 		if i > 0 {
 			backoff := time.Duration(1<<uint(i-1)) * 500 * time.Millisecond
+			timer := time.NewTimer(backoff)
 			select {
 			case <-ctx.Done():
+				timer.Stop()
 				err = ctx.Err()
 				i = attempts
 				continue
-			case <-time.After(backoff):
+			case <-timer.C:
 			}
 		}
 		out, err = e.executeOnce(ctx, t, arguments, timeout)

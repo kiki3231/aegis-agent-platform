@@ -463,7 +463,11 @@ func (s *EngineServer) replayEvents(stream agentpb.AgentEngine_ChatServer, runID
 }
 
 func mapEventType(t string) agentpb.AgentEvent_EventType {
-	switch planner.EventType(t) {
+	return protoEventType(planner.EventType(t))
+}
+
+func protoEventType(t planner.EventType) agentpb.AgentEvent_EventType {
+	switch t {
 	case planner.EventThought:
 		return agentpb.AgentEvent_THOUGHT
 	case planner.EventToolCall:
@@ -556,6 +560,7 @@ func convertDefinition(d *agentpb.AgentDefinition) *agentrt.Definition {
 	if d == nil {
 		return nil
 	}
+	workers := d.GetWorkers()
 	def := &agentrt.Definition{
 		SystemPrompt:  d.GetSystemPrompt(),
 		Model:         d.GetModel(),
@@ -565,8 +570,9 @@ func convertDefinition(d *agentpb.AgentDefinition) *agentrt.Definition {
 		Mode:          d.GetMode(),
 		MaxIterations: int(d.GetMaxIterations()),
 		McpServers:    d.GetMcpServers(),
+		Workers:       make([]agentrt.WorkerDef, 0, len(workers)),
 	}
-	for _, w := range d.GetWorkers() {
+	for _, w := range workers {
 		def.Workers = append(def.Workers, agentrt.WorkerDef{
 			Name:        w.GetName(),
 			Description: w.GetDescription(),
@@ -589,26 +595,9 @@ func convertHistory(hs []*agentpb.HistoryMessage) []llm.Message {
 }
 
 func toProtoEvent(e planner.Event, runID string, seq int64, status agentpb.RunStatus) *agentpb.AgentEvent {
-	var t agentpb.AgentEvent_EventType
-	switch e.Type {
-	case planner.EventThought:
-		t = agentpb.AgentEvent_THOUGHT
-	case planner.EventToolCall:
-		t = agentpb.AgentEvent_TOOL_CALL
-	case planner.EventToolResult:
-		t = agentpb.AgentEvent_TOOL_RESULT
-	case planner.EventConfirmRequest:
-		t = agentpb.AgentEvent_CONFIRM_REQUEST
-	case planner.EventToken:
-		t = agentpb.AgentEvent_TOKEN
-	case planner.EventDone:
-		t = agentpb.AgentEvent_DONE
-	case planner.EventError:
-		t = agentpb.AgentEvent_ERROR
-	}
 	return &agentpb.AgentEvent{
 		SessionId:   e.SessionID,
-		Type:        t,
+		Type:        protoEventType(e.Type),
 		Data:        string(e.Data),
 		TimestampMs: e.TimestampMs,
 		AgentName:   e.AgentName,

@@ -17,7 +17,11 @@ import java.util.Map;
 public class ChatSseRelay {
 
     private static final Logger log = LoggerFactory.getLogger(ChatSseRelay.class);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper;
+
+    public ChatSseRelay(ObjectMapper mapper) {
+        this.mapper = mapper;
+    }
 
     public void sendEvent(SseEmitter emitter, AgentEvent event) {
         try {

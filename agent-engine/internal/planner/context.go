@@ -3,8 +3,10 @@ package planner
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/agent-platform/agent-engine/internal/llm"
 )
@@ -76,7 +78,7 @@ func NewContextManager(budget int, rate float64, store ResultStore) *ContextMana
 func EstimateTokens(msgs []llm.Message) int {
 	total := 0
 	for _, m := range msgs {
-		total += len([]rune(m.Content))/2 + 8 // 8 为角色/结构开销
+		total += utf8.RuneCountInString(m.Content)/2 + 8 // 8 为角色/结构开销
 		for _, tc := range m.ToolCalls {
 			total += (len(tc.Function.Name) + len(tc.Function.Arguments)) / 3
 		}
@@ -127,27 +129,24 @@ func (cm *ContextManager) Compact(ctx context.Context, sessionID string, msgs []
 
 	out = append(out, llm.Message{
 		Role:    "user",
-		Content: "（系统注入·历史压缩摘要，早期对话已折叠如下，如需完整工具结果可说明引用 key）\n" + joinLines(summary),
+		Content: "（系统注入·历史压缩摘要，早期对话已折叠如下，如需完整工具结果可说明引用 key）\n" + strings.Join(summary, "\n"),
 	})
 	out = append(out, msgs[protectFrom:]...)
 	return out
 }
 
+// clip 按 rune 截断，不分配完整 []rune；未超长时返回原字符串。
 func clip(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
+	if n < 0 {
+		n = 0
+	}
+	i := 0
+	for count := 0; count < n && i < len(s); count++ {
+		_, size := utf8.DecodeRuneInString(s[i:])
+		i += size
+	}
+	if i >= len(s) {
 		return s
 	}
-	return string(r[:n]) + "..."
-}
-
-func joinLines(lines []string) string {
-	out := ""
-	for i, l := range lines {
-		if i > 0 {
-			out += "\n"
-		}
-		out += l
-	}
-	return out
+	return s[:i] + "..."
 }

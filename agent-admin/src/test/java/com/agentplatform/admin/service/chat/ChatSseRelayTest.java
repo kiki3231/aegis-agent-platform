@@ -1,6 +1,7 @@
 package com.agentplatform.admin.service.chat;
 
 import com.agentplatform.admin.grpc.AgentEvent;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -11,7 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
  */
 class ChatSseRelayTest {
 
-    private final ChatSseRelay relay = new ChatSseRelay();
+    private final ChatSseRelay relay = new ChatSseRelay(new ObjectMapper());
 
     @Test
     void sseIdMirrorsPositiveEventSeq() {

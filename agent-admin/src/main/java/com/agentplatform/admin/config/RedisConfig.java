@@ -8,7 +8,7 @@ import org.springframework.data.redis.connection.RedisStandaloneConfiguration;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 
 /**
- * Redis 连接工厂。连接失败时不阻塞启动，ChatService 会降级跳过分布式锁。
+ * Redis 连接工厂。连接失败时不阻塞启动；Chat 会话锁在 Redis 不可用时 fail-closed（拒绝无锁执行）。
  */
 @Configuration
 public class RedisConfig {

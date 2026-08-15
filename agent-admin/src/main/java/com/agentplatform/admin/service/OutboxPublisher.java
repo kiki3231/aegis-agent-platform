@@ -2,6 +2,7 @@ package com.agentplatform.admin.service;
 
 import com.agentplatform.admin.entity.OutboxEventEntity;
 import com.agentplatform.admin.repository.OutboxEventRepository;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.etcd.jetcd.ByteSequence;
 import io.etcd.jetcd.Client;
@@ -41,6 +42,7 @@ public class OutboxPublisher {
     private final OutboxEventRepository outboxRepo;
     private final ObjectMapper mapper;
     private final String etcdEndpoints;
+    private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
     private Client etcdClient;
     private KV etcdKv;
 
@@ -103,49 +105,34 @@ public class OutboxPublisher {
         }
     }
 
-    @SuppressWarnings("unchecked")
     private void applyToEtcd(OutboxEventEntity ev) throws Exception {
-        if (EVENT_TOOL_DELETE.equals(ev.getEventType())) {
-            Map<String, Object> body = mapper.readValue(ev.getPayload(), Map.class);
-            String name = String.valueOf(body.getOrDefault("name", ev.getAggregateId()));
-            String key = ETCD_TOOL_PREFIX + name;
-            etcdKv.delete(ByteSequence.from(key, StandardCharsets.UTF_8)).get();
-            return;
+        Map<String, Object> body = mapper.readValue(ev.getPayload(), MAP_TYPE);
+        switch (ev.getEventType()) {
+            case EVENT_TOOL_DELETE -> etcdKv.delete(ByteSequence.from(ETCD_TOOL_PREFIX + payloadName(body, ev), StandardCharsets.UTF_8)).get();
+            case EVENT_TOOL_UPSERT -> putEtcd(ETCD_TOOL_PREFIX, requireName(body, "TOOL_UPSERT"), ev.getPayload());
+            case EVENT_MCP_DELETE -> etcdKv.delete(ByteSequence.from(ETCD_MCP_PREFIX + payloadName(body, ev), StandardCharsets.UTF_8)).get();
+            case EVENT_MCP_UPSERT -> putEtcd(ETCD_MCP_PREFIX, requireName(body, "MCP_UPSERT"), ev.getPayload());
+            default -> throw new IllegalArgumentException("unsupported outbox event_type: " + ev.getEventType());
         }
-        if (EVENT_TOOL_UPSERT.equals(ev.getEventType())) {
-            Map<String, Object> body = mapper.readValue(ev.getPayload(), Map.class);
-            Object nameObj = body.get("name");
-            if (nameObj == null || String.valueOf(nameObj).isBlank()) {
-                throw new IllegalArgumentException("TOOL_UPSERT payload missing name");
-            }
-            String key = ETCD_TOOL_PREFIX + nameObj;
-            etcdKv.put(
-                    ByteSequence.from(key, StandardCharsets.UTF_8),
-                    ByteSequence.from(ev.getPayload(), StandardCharsets.UTF_8)
-            ).get();
-            return;
+    }
+
+    private void putEtcd(String prefix, String name, String payload) throws Exception {
+        etcdKv.put(
+                ByteSequence.from(prefix + name, StandardCharsets.UTF_8),
+                ByteSequence.from(payload, StandardCharsets.UTF_8)
+        ).get();
+    }
+
+    private static String payloadName(Map<String, Object> body, OutboxEventEntity ev) {
+        return String.valueOf(body.getOrDefault("name", ev.getAggregateId()));
+    }
+
+    private static String requireName(Map<String, Object> body, String eventType) {
+        Object nameObj = body.get("name");
+        if (nameObj == null || String.valueOf(nameObj).isBlank()) {
+            throw new IllegalArgumentException(eventType + " payload missing name");
         }
-        if (EVENT_MCP_DELETE.equals(ev.getEventType())) {
-            Map<String, Object> body = mapper.readValue(ev.getPayload(), Map.class);
-            String name = String.valueOf(body.getOrDefault("name", ev.getAggregateId()));
-            String key = ETCD_MCP_PREFIX + name;
-            etcdKv.delete(ByteSequence.from(key, StandardCharsets.UTF_8)).get();
-            return;
-        }
-        if (EVENT_MCP_UPSERT.equals(ev.getEventType())) {
-            Map<String, Object> body = mapper.readValue(ev.getPayload(), Map.class);
-            Object nameObj = body.get("name");
-            if (nameObj == null || String.valueOf(nameObj).isBlank()) {
-                throw new IllegalArgumentException("MCP_UPSERT payload missing name");
-            }
-            String key = ETCD_MCP_PREFIX + nameObj;
-            etcdKv.put(
-                    ByteSequence.from(key, StandardCharsets.UTF_8),
-                    ByteSequence.from(ev.getPayload(), StandardCharsets.UTF_8)
-            ).get();
-            return;
-        }
-        throw new IllegalArgumentException("unsupported outbox event_type: " + ev.getEventType());
+        return String.valueOf(nameObj);
     }
 
     public long pendingCount() {

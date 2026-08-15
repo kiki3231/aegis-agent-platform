@@ -4,6 +4,7 @@ import com.agentplatform.admin.grpc.WorkerRef;
 import com.agentplatform.admin.repository.MessageRepository;
 import com.agentplatform.admin.repository.SessionRepository;
 import com.agentplatform.admin.service.AgentService;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -19,6 +20,7 @@ class ChatCommandServiceWorkersTest {
                 mock(MessageRepository.class),
                 mock(AgentService.class),
                 null,
+                new ObjectMapper(),
                 120
         );
     }

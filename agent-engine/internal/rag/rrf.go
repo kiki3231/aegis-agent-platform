@@ -34,7 +34,11 @@ func FuseRRF(lists [][]Ranked, k int, topN int) []Hit {
 		score float64
 		hit   Hit
 	}
-	m := map[string]*agg{}
+	n := 0
+	for _, list := range lists {
+		n += len(list)
+	}
+	m := make(map[string]*agg, n)
 	for _, list := range lists {
 		for rank, item := range list {
 			if item.Key == "" {

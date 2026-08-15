@@ -154,26 +154,32 @@ func (c *openaiClient) consumeOnce(r io.Reader) (*Response, error) {
 	return out, nil
 }
 
+var (
+	sseDataPrefix = []byte("data:")
+	sseDone       = []byte("[DONE]")
+)
+
 // consumeStream 解析 SSE 流；文本增量实时回调，tool_calls 按 index 聚合（参数分片拼接）。
 func (c *openaiClient) consumeStream(r io.Reader, onChunk func(StreamChunk)) (*Response, error) {
 	out := &Response{}
 	var sb strings.Builder
-	toolCalls := map[int]*ToolCall{}
+	toolCalls := make(map[int]*ToolCall, 4)
 	maxIdx := -1
 
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
+	var chunk chatCompletionChunk
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if !strings.HasPrefix(line, "data:") {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if !bytes.HasPrefix(line, sseDataPrefix) {
 			continue
 		}
-		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if data == "[DONE]" {
+		data := bytes.TrimSpace(line[len(sseDataPrefix):])
+		if bytes.Equal(data, sseDone) {
 			break
 		}
-		var chunk chatCompletionChunk
-		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+		chunk = chatCompletionChunk{}
+		if err := json.Unmarshal(data, &chunk); err != nil {
 			continue // 容忍个别脏帧
 		}
 		if chunk.Usage != nil {
@@ -210,9 +216,12 @@ func (c *openaiClient) consumeStream(r io.Reader, onChunk func(StreamChunk)) (*R
 	}
 
 	out.Content = sb.String()
-	for i := 0; i <= maxIdx; i++ {
-		if tc, ok := toolCalls[i]; ok {
-			out.ToolCalls = append(out.ToolCalls, *tc)
+	if maxIdx >= 0 {
+		out.ToolCalls = make([]ToolCall, 0, maxIdx+1)
+		for i := 0; i <= maxIdx; i++ {
+			if tc, ok := toolCalls[i]; ok {
+				out.ToolCalls = append(out.ToolCalls, *tc)
+			}
 		}
 	}
 	return out, nil

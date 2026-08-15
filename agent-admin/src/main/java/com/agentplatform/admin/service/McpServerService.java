@@ -4,7 +4,6 @@ import com.agentplatform.admin.dto.UpsertMcpServerRequest;
 import com.agentplatform.admin.entity.McpServerEntity;
 import com.agentplatform.admin.repository.McpServerRepository;
 import com.agentplatform.admin.security.SecretRefs;
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -49,7 +48,8 @@ public class McpServerService {
         e.setTransport(normalizeTransport(req.getTransport()));
         e.setEndpoint(req.getEndpoint().trim());
         e.setStatus(normalizeStatus(req.getStatus()));
-        e.setAuthConfig(buildAuthConfigJson(req));
+        Map<String, Object> authCfg = buildAuthConfig(req);
+        e.setAuthConfig(writeJson(authCfg, "auth_config 格式错误"));
         repo.save(e);
 
         try {
@@ -57,7 +57,7 @@ public class McpServerService {
                     OutboxPublisher.AGGREGATE_MCP,
                     String.valueOf(e.getId()),
                     OutboxPublisher.EVENT_MCP_UPSERT,
-                    buildEtcdPayload(e)
+                    buildEtcdPayload(e, authCfg)
             );
             log.info("mcp_server_upsert_outbox name={} id={} creating={}", e.getName(), e.getId(), creating);
         } catch (Exception ex) {
@@ -132,47 +132,46 @@ public class McpServerService {
         return v;
     }
 
-    private String buildAuthConfigJson(UpsertMcpServerRequest req) {
+    private Map<String, Object> buildAuthConfig(UpsertMcpServerRequest req) {
+        Map<String, Object> cfg = new HashMap<>();
+        if (req.getAuthConfig() != null) {
+            cfg.putAll(req.getAuthConfig());
+        }
+        if (req.getArgs() != null) {
+            cfg.put("args", req.getArgs());
+        }
+        if (req.getEnv() != null) {
+            cfg.put("env", req.getEnv());
+        }
+        if (req.getDir() != null) {
+            cfg.put("dir", req.getDir());
+        }
+        if (req.getSupervise() != null) {
+            cfg.put("supervise", req.getSupervise());
+        }
+        if (req.getDisableStandaloneSse() != null) {
+            cfg.put("disable_standalone_sse", req.getDisableStandaloneSse());
+        }
+        if (req.getAuthSecretRef() != null && !req.getAuthSecretRef().isBlank()) {
+            cfg.put("auth_secret_ref", req.getAuthSecretRef().trim());
+        }
+        return cfg;
+    }
+
+    private String writeJson(Object value, String badRequestMsg) {
         try {
-            Map<String, Object> cfg = new HashMap<>();
-            if (req.getAuthConfig() != null) {
-                cfg.putAll(req.getAuthConfig());
-            }
-            if (req.getArgs() != null) {
-                cfg.put("args", req.getArgs());
-            }
-            if (req.getEnv() != null) {
-                cfg.put("env", req.getEnv());
-            }
-            if (req.getDir() != null) {
-                cfg.put("dir", req.getDir());
-            }
-            if (req.getSupervise() != null) {
-                cfg.put("supervise", req.getSupervise());
-            }
-            if (req.getDisableStandaloneSse() != null) {
-                cfg.put("disable_standalone_sse", req.getDisableStandaloneSse());
-            }
-            if (req.getAuthSecretRef() != null && !req.getAuthSecretRef().isBlank()) {
-                cfg.put("auth_secret_ref", req.getAuthSecretRef().trim());
-            }
-            return mapper.writeValueAsString(cfg);
+            return mapper.writeValueAsString(value);
         } catch (Exception e) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "auth_config 格式错误");
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, badRequestMsg);
         }
     }
 
-    @SuppressWarnings("unchecked")
-    private String buildEtcdPayload(McpServerEntity e) throws Exception {
+    private String buildEtcdPayload(McpServerEntity e, Map<String, Object> cfg) throws Exception {
         Map<String, Object> payload = new HashMap<>();
         payload.put("name", e.getName());
         payload.put("transport", e.getTransport());
         payload.put("endpoint", e.getEndpoint());
         payload.put("status", e.getStatus());
-        Map<String, Object> cfg = mapper.readValue(
-                e.getAuthConfig() == null ? "{}" : e.getAuthConfig(),
-                new TypeReference<Map<String, Object>>() {}
-        );
         if (cfg.get("args") instanceof List<?> args) {
             payload.put("args", args);
         }
