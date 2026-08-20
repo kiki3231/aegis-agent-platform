@@ -8,16 +8,85 @@
 
 ## 目录
 
+- [这是什么](#这是什么)
+- [面向群体](#面向群体)
+- [解决什么问题](#解决什么问题)
+- [与同类项目的关系](#与同类项目的关系)
 - [能力边界](#能力边界)
 - [架构](#架构)
 - [仓库结构](#仓库结构)
 - [环境要求](#环境要求)
 - [快速启动](#快速启动)
+- [接口速查](#接口速查)
 - [本机验证](#本机验证)
 - [文档索引](#文档索引)
 - [实施阶段](#实施阶段)
 - [协作规范](#协作规范)
 - [安全说明](#安全说明)
+
+## 这是什么
+
+一个**自托管的 Agent 运行时平台**：你通过 REST 接口定义 Agent（系统提示词、模型、可用工具、知识库、单 Agent 还是 Supervisor 模式），发布一个不可变版本，然后通过 SSE 发起对话；真正的 ReAct 循环跑在独立的 Go 执行引擎里，运行状态、事件流、工具调用审计全部落 PostgreSQL。
+
+它和「调用 LLM 的一个后端服务」的区别在于，把 Agent 执行当成**有状态的分布式任务**来做：每个 run 有 Redis lease + fencing token 归属、在安全边界写 checkpoint、引擎挂了由后台 scanner 扫出来续跑、SSE 断线可按 `Last-Event-ID` 续传、工具调用结果处于 `UNKNOWN` 时禁止盲目重试而是转人工对账。
+
+三个可独立部署的服务：
+
+- **agent-admin**（Java 17 / Spring Boot）— 对外 HTTP 入口。JWT + RBAC、Agent CRUD 与版本发布、SSE 网关、HITL 确认、知识库上传、Outbox→etcd 工具目录同步。
+- **agent-engine**（Go 1.25）— gRPC 执行引擎。自研 ReAct 步骤机、工具与 MCP 调用、RAG 混合检索、lease / checkpoint / 恢复、四级限流。
+- **agent-ingest**（Go）— Kafka 消费者。Markdown 文档切片 → Embedding → 写 pgvector，与对话链路解耦。
+
+## 面向群体
+
+**适合：**
+
+| 人群 | 能从中拿到什么 |
+| --- | --- |
+| 想落地内部 Agent 但不接受黑盒 SaaS 的后端团队 | 全套自托管代码：数据不出内网，工具调用可审计，RBAC 到接口粒度，Agent 版本发布可追溯 |
+| 学习分布式系统 / Agent 基础设施的工程师 | 一个可跑通的参考实现：gRPC 流式、Redis lease + fencing、checkpoint 恢复、at-least-once 事件、Outbox、熔断退避、OTel 全链路 |
+| 需要作品集或架构评审材料的求职者 | 每个阶段都有 baseline 报告、ADR、故障演练记录与压测原始数据，结论都标注了环境限定，不靠口头宣称 |
+| 想给现有系统加「可控 Agent 执行层」的架构师 | 控制面 / 执行面已经切开，Engine 只认 gRPC 协议，可以替换掉 Java 控制面自己接 |
+| 需要接入 MCP 生态的团队 | 官方 Go SDK 宿主实现，stdio 与 Streamable HTTP 双通道，通过 etcd 热接入不重启引擎 |
+
+**不适合：**
+
+- 只想快速搭一个聊天机器人 Demo —— 用 Dify / FastGPT 快得多，本项目要起 Postgres、Redis、etcd、Kafka 和两个语言栈。
+- 需要可视化拖拽编排画布 —— 本项目只有一个调试页（`debug.html`），没有编排 UI。
+- 需要托管云的 SLA / RTO / RPO 承诺 —— 所有可靠性数字都是本机 Compose 环境记录，见[安全说明](#安全说明)。
+- 需要 PDF / Word 解析、exactly-once 语义、嵌套 Supervisor —— 明确不做，见[能力边界](#能力边界)。
+
+## 解决什么问题
+
+平台针对的是「Agent 从 Demo 走向线上」时暴露出来的一类工程问题，而不是提示词效果问题：
+
+| 你会遇到的情况 | 本项目的机制 | 代码位置 |
+| --- | --- | --- |
+| Agent 跑到第 5 步进程被杀，会话就丢了 | 在 LLM / 工具安全边界写 checkpoint；后台 Scanner 每 10s 扫失联 run，标记 `RECOVERING` 后从 checkpoint 续跑 | `agent-engine/internal/planner/checkpoint.go`、`internal/recovery/` |
+| 两个引擎实例同时跑同一个 run，工具被调了两次 | Redis lease + fencing token 独占 run 归属；Redis 不可用直接 fail-closed 拒绝执行，绝不降级成无锁 | `agent-engine/internal/lease/` |
+| 工具调用超时，不知道对方到底执行了没有 | 工具审计状态机把这种情况记为 `UNKNOWN`，禁止自动重试，转人工对账 | `agent-engine/internal/toolinv/` |
+| 前端网络抖动，SSE 断了要从头再来 | 事件带单调递增 `event_seq`，重连时用 `Last-Event-ID` 或 `resumeFromSeq` 续传 | `agent-engine/internal/server/seq.go`、`agent-admin/.../ChatSseRelay.java` |
+| Agent 陷入死循环反复调同一个工具 | 最大迭代上限、重复工具调用检测、收敛指令注入、token 预算硬限 | `agent-engine/internal/planner/react.go` |
+| 危险工具（如写操作）不敢让模型自己决定 | HITL：引擎发 `confirm_request` 事件挂起，等 `POST /api/v1/chat/confirm` 应答 | `ConfirmHub` + `ConfirmToolCall` RPC |
+| 谁改了提示词、线上跑的是哪一版 | Agent 版本发布冻结，发布后不可变；发布动作需要 `ADMIN` 角色 | `agent-admin/.../AgentController.java` |
+| 加一个工具就要改代码重新发版 | 工具目录走 etcd 动态下发（Admin 侧 Outbox 保证一致），MCP server 可热 Attach / Detach | `internal/tool/etcdstore/`、`internal/tool/mcp/manager.go` |
+| 一个用户把整个平台的额度打满 | 全局 / 用户 / Agent / 模型四级限流 + 有界事件队列过载保护 | `agent-engine/internal/ratelimit/`、`internal/eventq/` |
+| 文档入库拖垮在线对话 | 入库走 Kafka `doc.ingest` 异步链路，ingest 服务故障不影响 Chat | `agent-ingest/` |
+| 出问题不知道卡在哪一步 | OTLP → Collector → Tempo 全链路追踪，Prometheus 业务指标，Grafana 自动 provisioning | `deploy/` |
+
+## 与同类项目的关系
+
+本项目不是上述任何一类的替代品，定位是**它们之间缺的那一层**：编排框架不管进程挂了怎么办，低代码平台不把执行期可靠性暴露给你控制。
+
+| 类别 | 代表项目 | 相同之处 | 本项目的差异 |
+| --- | --- | --- | --- |
+| 低代码 Agent 平台 | Dify、Coze、FastGPT | 都有 Agent 配置、知识库、工具、对话前端 | 它们重编排 UI 与生态，上手快；本项目重执行期可靠性（lease、checkpoint、审计状态机、恢复），没有可视化画布，需要写代码和起中间件 |
+| Agent 编排框架 | LangGraph、AutoGen、CrewAI | 都有 ReAct 循环、多 Agent 协作、工具抽象 | 它们是跑在你进程里的库；本项目是控制面 / 执行面分离的服务，ReAct 自研不依赖任何框架（[ADR 0001](docs/adr/0001-self-hosted-react.md)），多 Agent 只做单层 Supervisor→Worker |
+| 持久化执行引擎 | Temporal、Restate | 都有 lease、fencing、checkpoint、at-least-once、故障续跑 | 借鉴了同一套思路，但只服务 Agent 执行这一个场景，语义更窄也更贴合 ReAct 步骤边界；不是通用工作流引擎，没有 Workflow DSL |
+| 模型网关 | LiteLLM、One API | 都通过 OpenAI 兼容协议接 LLM | 不做多模型路由、计费、Key 池；只接一个 LLM，带熔断退避与 Mock 降级 |
+| MCP 生态 | MCP 官方 SDK 与各类 server | 使用官方 Go SDK | 本项目是 MCP **宿主**（host），把外部 server 的工具映射为 `mcp__server__tool` 注入 ReAct；仓库内的 `cmd/mcp-demo-server` 只用于契约联调 |
+| RAG 系统 | RAGFlow、LlamaIndex | 都有切片、Embedding、混合检索 | 检索能力刻意做窄：仅 Markdown，向量 + 全文 + RRF 融合，够 Agent 用即可，不做文档解析生态 |
+
+一句话概括：**如果你想要的是「快速做出一个 Agent」，选 Dify；如果你想要的是「搞清楚一个 Agent 平台在故障下应该怎么表现，并且自己掌控这套代码」，看这个项目。**
 
 ## 能力边界
 
@@ -97,7 +166,11 @@ agent-admin :8080          Kafka doc.ingest
 
 ## 快速启动
 
-以下在 Windows PowerShell 下验证。Compose 会拉起依赖、入库服务、观测栈，以及双 Engine + Envoy。Admin 默认连本机 `:50051`，因此再启动一个本地 Engine 用于调试；与容器内 Engine **不抢端口**。
+以下在 Windows PowerShell 下验证。**不需要 LLM API Key**：未配置 `LLM_BASE_URL` / `LLM_API_KEY` 时 Engine 自动使用 Mock LLM，工具调用链路照样跑通，适合先看清楚系统行为。
+
+四步概览：配置 `.env` → 起 Compose 依赖 → 起本机 Engine 与 Admin → 换票发布一个 Agent 并在调试页对话。
+
+Compose 会拉起依赖、入库服务、观测栈，以及双 Engine + Envoy。Admin 默认连本机 `:50051`，因此再启动一个本地 Engine 用于调试；与容器内 Engine **不抢端口**。
 
 ### 1. 配置
 
@@ -107,7 +180,7 @@ Copy-Item .env.example .env
 
 修改 `.env` 中的密码与密钥。`.env` 已被 Git 忽略，不要提交。
 
-未配置 `LLM_BASE_URL` / `LLM_API_KEY` 时，Engine 使用 Mock LLM，可走通工具调用链路。
+配置项分组（键名与含义见 `.env.example` 内注释）：本地基础设施、Java 控制面、JWT 鉴权、内部 gRPC TLS、四级限流、有界事件队列、Go 执行引擎、RAG ingest、Embedding。
 
 ### 2. 基础设施
 
@@ -155,7 +228,7 @@ mvn spring-boot:run
 
 若要用 Compose 内双 Engine，不要再起本机 `go run`，并把 `.env` 中 `AGENT_ENGINE_GRPC_TARGET` 设为 `localhost:50050`。
 
-Makefile 等价命令：`make up`、`make engine`、`make admin`。
+Makefile 等价命令：`make up`、`make engine`、`make admin`、`make ingest`。
 
 ### 4. 换票并发布演示 Agent
 
@@ -189,6 +262,38 @@ Invoke-RestMethod -Uri "http://localhost:8080/api/v1/agents/$($agent.id)/publish
 
 - Supervisor（运维助手 / 竞品调研）：[`docs/demos/stage-7-supervisor.md`](docs/demos/stage-7-supervisor.md)，种子 `data/seed-stage7-supervisor.sql`
 - RAG 入库 → 检索：[`docs/demos/r1-rag-ingest.md`](docs/demos/r1-rag-ingest.md)
+
+### 5. 常见启动问题
+
+| 现象 | 原因与处理 |
+| --- | --- |
+| Engine 启动即退出，日志提示 lease 不可用 | Redis 没起来。这是设计上的 fail-closed，不是 bug；先确认 `localhost:6380` 可连 |
+| Chat 返回 `LEASE_UNAVAILABLE` | 同上，Redis 中断期间拒绝执行 |
+| 接口返回 401 `invalid_token` | Token 过期或未带 `Authorization: Bearer`；重新换票 |
+| 发布接口 403 | 当前用户不是 `ADMIN` |
+| 建表报错 / 字段缺失 | 旧数据卷与新 schema 不一致，`docker compose -f deploy/docker-compose.yml down -v` 后重建（清空数据） |
+| Windows 上依赖装不起来 | 见 [`tips/`](tips/)：Docker、etcd、pgvector、Maven proto 排障 |
+
+## 接口速查
+
+**REST（agent-admin，前缀 `/api/v1`）**
+
+| 分组 | 端点 |
+| --- | --- |
+| 鉴权 | `POST /auth/token` |
+| Agent | `GET /agents`、`GET /agents/{id}`、`POST /agents`、`PUT /agents/{id}`、`GET /agents/{id}/versions`、`POST /agents/{id}/publish` |
+| 工具 | `GET /tools`、`POST /tools` |
+| 知识库 | `GET/POST /knowledge-bases`、`GET /knowledge-bases/{id}`、`GET/POST /knowledge-bases/{id}/documents`、`GET /knowledge-bases/{id}/documents/{docId}` |
+| MCP | `GET/POST /mcp-servers`、`DELETE /mcp-servers/{name}` |
+| 会话 | `POST /chat`（SSE）、`POST /chat/confirm`、`POST /sessions/{id}/cancel` |
+
+免鉴权：`/`、`/debug.html`、`/static/**`、`/actuator/health`、`/actuator/info`、`/actuator/prometheus`。
+
+**SSE 事件**（`POST /api/v1/chat`，`text/event-stream`）：`session`、`thought`、`tool_call`、`tool_result`、`confirm_request`、`token`、`done`、`error`。事件 `id` 对齐 gRPC `event_seq`，支持 `Last-Event-ID` 请求头或 body 中 `resumeFromSeq` 续传。
+
+**gRPC**（`proto/agent.proto`，service `AgentEngine`）：`Chat(AgentRequest) → stream AgentEvent`、`CancelSession`、`ConfirmToolCall`。
+
+**Engine 辅助命令**（`agent-engine/cmd/`）：`loadtest`（gRPC 直打或 Admin HTTP+SSE 压测）、`rag-eval`（离线检索评估）、`mcp-demo-server`（MCP 契约联调）。
 
 ## 本机验证
 
