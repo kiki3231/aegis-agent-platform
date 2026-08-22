@@ -1,8 +1,12 @@
-# Aegis Agent Platform
+# Aegis Agent Runtime
 
 [![CI](https://github.com/kiki3231/aegis-agent-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/kiki3231/aegis-agent-platform/actions/workflows/ci.yml)
 
-`Aegis` 意为“守护之盾”。本仓库把 Agent 的工具调用、超时、重试、审计和故障恢复做成可复用的**执行控制面**，而不是只包一层 LLM API。
+**LLM Agent 的持久化执行运行时：崩溃可续跑，副作用可审计，多租户可控。**
+
+> 这不是一个 Agent，是让你的 Agent 跑在上面的地方。
+
+`Aegis` 意为“守护之盾”。本仓库把 Agent 的工具调用、超时、重试、审计和故障恢复做成可复用的**执行控制面**——既不是只包一层 LLM API，也不是一个替你干活的 Agent。Agent 能做什么由你接进来的工具决定，这里负责的是它在故障下怎么表现。
 
 控制面用 Java（HTTP / JWT / SSE），执行面用 Go（自研 ReAct）。当前版本可在本机 Compose 上完整演示到 Supervisor、RAG 入库与系统验证；**不是**托管云生产就绪。
 
@@ -26,7 +30,7 @@
 
 ## 这是什么
 
-一个**自托管的 Agent 运行时平台**：你通过 REST 接口定义 Agent（系统提示词、模型、可用工具、知识库、单 Agent 还是 Supervisor 模式），发布一个不可变版本，然后通过 SSE 发起对话；真正的 ReAct 循环跑在独立的 Go 执行引擎里，运行状态、事件流、工具调用审计全部落 PostgreSQL。
+一个**自托管的 Agent 执行运行时**：你通过 REST 接口定义 Agent（系统提示词、模型、可用工具、知识库、单 Agent 还是 Supervisor 模式），发布一个不可变版本，然后通过 SSE 发起对话；真正的 ReAct 循环跑在独立的 Go 执行引擎里，运行状态、事件流、工具调用审计全部落 PostgreSQL。
 
 它和「调用 LLM 的一个后端服务」的区别在于，把 Agent 执行当成**有状态的分布式任务**来做：每个 run 有 Redis lease + fencing token 归属、在安全边界写 checkpoint、引擎挂了由后台 scanner 扫出来续跑、SSE 断线可按 `Last-Event-ID` 续传、工具调用结果处于 `UNKNOWN` 时禁止盲目重试而是转人工对账。
 
