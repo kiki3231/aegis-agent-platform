@@ -33,6 +33,8 @@ agent:
   engine:
     # 单 Engine 本地：localhost:50051；Compose 双 Engine LB：localhost:50050
     grpc-target: ${AGENT_ENGINE_GRPC_TARGET:localhost:50051}
+    # 须大于 Engine MULTI_AGENT_TIMEOUT（默认 120s），避免控制面提前超时
+    grpc-stream-timeout-seconds: ${AGENT_ENGINE_GRPC_STREAM_TIMEOUT_SECONDS:150}
     tls:
       # 默认明文；启用前先按 deploy/certs/README.md 生成开发证书
       enabled: ${GRPC_TLS_ENABLED:false}

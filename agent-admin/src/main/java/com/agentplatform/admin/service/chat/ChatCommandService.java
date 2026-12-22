@@ -18,10 +18,14 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -34,6 +38,10 @@ import java.util.UUID;
 public class ChatCommandService {
 
     private static final Logger log = LoggerFactory.getLogger(ChatCommandService.class);
+    private static final DefaultRedisScript<Long> UNLOCK_SCRIPT = new DefaultRedisScript<>(
+            "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+            Long.class
+    );
 
     private final SessionRepository sessionRepo;
     private final MessageRepository messageRepo;
@@ -63,8 +71,9 @@ public class ChatCommandService {
         }
         boolean isResume = req.getResumeFromSeq() != null && req.getResumeFromSeq() > 0;
         String lockKey = "session:lock:" + sessionId;
+        String lockToken = compactUuid();
 
-        Boolean locked = tryLock(lockKey);
+        Boolean locked = tryLock(lockKey, lockToken);
         if (locked == null) {
             throw new ChatCommandException("REDIS_UNAVAILABLE", "Redis 不可用，拒绝无锁执行（fail-closed）");
         }
@@ -99,9 +108,9 @@ public class ChatCommandService {
             if (isResume) {
                 grpcBuilder.setResumeFromSeq(req.getResumeFromSeq());
             }
-            return new PreparedChat(sessionId, lockKey, traceId, isResume, grpcBuilder.build());
+            return new PreparedChat(sessionId, lockKey, lockToken, traceId, isResume, grpcBuilder.build());
         } catch (RuntimeException e) {
-            unlock(lockKey);
+            unlock(lockKey, lockToken);
             throw e;
         }
     }
@@ -134,16 +143,20 @@ public class ChatCommandService {
         }
     }
 
-    public void unlock(String key) {
+    public void unlock(String key, String token) {
+        if (redis == null || key == null || token == null) {
+            return;
+        }
         try {
-            redis.delete(key);
-        } catch (Exception ignored) {
+            redis.execute(UNLOCK_SCRIPT, Collections.singletonList(key), token);
+        } catch (Exception e) {
+            log.warn("redis_unlock_failed key={} err={}", key, e.getMessage());
         }
     }
 
-    private Boolean tryLock(String key) {
+    private Boolean tryLock(String key, String token) {
         try {
-            Boolean ok = redis.opsForValue().setIfAbsent(key, "1", Duration.ofSeconds(lockTtlSeconds));
+            Boolean ok = redis.opsForValue().setIfAbsent(key, token, Duration.ofSeconds(lockTtlSeconds));
             return Boolean.TRUE.equals(ok);
         } catch (Exception e) {
             log.error("redis_lock_unavailable fail-closed: {}", e.getMessage());
@@ -159,8 +172,17 @@ public class ChatCommandService {
         s.setId(sessionId);
         s.setAgentId(req.getAgentId());
         s.setAgentVersion(version.getVersion());
-        s.setUserId(req.getUserId() != null ? req.getUserId() : "anonymous");
+        s.setUserId(resolveAuthenticatedUserId(req.getUserId()));
         sessionRepo.save(s);
+    }
+
+    private static String resolveAuthenticatedUserId(String fallback) {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth != null && auth.isAuthenticated() && auth.getName() != null
+                && !auth.getName().isBlank() && !"anonymousUser".equals(auth.getName())) {
+            return auth.getName();
+        }
+        return (fallback != null && !fallback.isBlank()) ? fallback : "anonymous";
     }
 
     List<HistoryMessage> buildHistory(String sessionId) {
@@ -436,7 +458,7 @@ public class ChatCommandService {
         return UUID.randomUUID().toString().replace("-", "");
     }
 
-    public record PreparedChat(String sessionId, String lockKey, String traceId, boolean resume, AgentRequest request) {}
+    public record PreparedChat(String sessionId, String lockKey, String lockToken, String traceId, boolean resume, AgentRequest request) {}
 
     public static class ChatCommandException extends RuntimeException {
         private final String code;

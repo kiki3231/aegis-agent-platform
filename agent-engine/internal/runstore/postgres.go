@@ -52,7 +52,7 @@ INSERT INTO agent_runs (
 ON CONFLICT (request_id) DO NOTHING
 RETURNING id, request_id, session_id, agent_id, agent_version, status,
   definition_snapshot, definition_hash, user_message, trace_id,
-  last_event_seq, error_code, error_message, created_at, updated_at`
+  last_event_seq, fencing_token, error_code, error_message, created_at, updated_at`
 	row := s.pool.QueryRow(ctx, insert,
 		p.ID, p.RequestID, p.SessionID, p.AgentID, p.AgentVersion,
 		nullableJSON(p.DefinitionSnapshot), p.DefinitionHash, p.UserMessage, p.TraceID,
@@ -75,7 +75,7 @@ func (s *PostgresStore) GetByRequestID(ctx context.Context, requestID string) (*
 	const q = `
 SELECT id, request_id, session_id, agent_id, agent_version, status,
   definition_snapshot, definition_hash, user_message, trace_id,
-  last_event_seq, error_code, error_message, created_at, updated_at
+  last_event_seq, fencing_token, error_code, error_message, created_at, updated_at
 FROM agent_runs WHERE request_id=$1`
 	r, err := scanRun(s.pool.QueryRow(ctx, q, requestID))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -88,7 +88,7 @@ func (s *PostgresStore) GetByID(ctx context.Context, runID string) (*Run, error)
 	const q = `
 SELECT id, request_id, session_id, agent_id, agent_version, status,
   definition_snapshot, definition_hash, user_message, trace_id,
-  last_event_seq, error_code, error_message, created_at, updated_at
+  last_event_seq, fencing_token, error_code, error_message, created_at, updated_at
 FROM agent_runs WHERE id=$1`
 	r, err := scanRun(s.pool.QueryRow(ctx, q, runID))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -121,20 +121,39 @@ func (s *PostgresStore) AppendEvent(ctx context.Context, e Event) error {
 	}
 	defer tx.Rollback(ctx)
 
+	// 存储层 fencing token 单调校验（Kleppmann 模式）+ 禁止覆盖已终态状态
+	tag, err := tx.Exec(ctx, `
+UPDATE agent_runs
+SET last_event_seq = GREATEST(last_event_seq, $2),
+    status = CASE
+      WHEN $3 <> '' AND status NOT IN ('SUCCEEDED','FAILED','CANCELLED') THEN $3
+      ELSE status
+    END,
+    fencing_token = CASE
+      WHEN $4 > fencing_token THEN $4
+      ELSE fencing_token
+    END,
+    updated_at = now()
+WHERE id=$1 AND ($4 <= 0 OR fencing_token <= $4)`,
+		e.RunID, e.EventSeq, string(e.RunStatus), e.FencingToken)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		var exists bool
+		if qerr := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM agent_runs WHERE id=$1)`, e.RunID).Scan(&exists); qerr != nil {
+			return qerr
+		}
+		if !exists {
+			return ErrNotFound
+		}
+		return ErrFenced
+	}
 	_, err = tx.Exec(ctx, `
 INSERT INTO run_events (run_id, event_seq, event_type, data, agent_name, run_status)
 VALUES ($1,$2,$3,$4::jsonb,$5,$6)
 ON CONFLICT (run_id, event_seq) DO NOTHING`,
 		e.RunID, e.EventSeq, e.EventType, nullableJSON(e.Data), e.AgentName, string(e.RunStatus))
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx, `
-UPDATE agent_runs
-SET last_event_seq = GREATEST(last_event_seq, $2),
-    status = CASE WHEN $3 <> '' THEN $3 ELSE status END,
-    updated_at = now()
-WHERE id=$1`, e.RunID, e.EventSeq, string(e.RunStatus))
 	if err != nil {
 		return err
 	}
@@ -220,7 +239,7 @@ func (s *PostgresStore) ListNonTerminalUpdatedBefore(ctx context.Context, before
 	rows, err := s.pool.Query(ctx, `
 SELECT id, request_id, session_id, agent_id, agent_version, status,
   definition_snapshot, definition_hash, user_message, trace_id,
-  last_event_seq, error_code, error_message, created_at, updated_at
+  last_event_seq, fencing_token, error_code, error_message, created_at, updated_at
 FROM agent_runs
 WHERE status NOT IN ('SUCCEEDED','FAILED','CANCELLED')
   AND updated_at < $1
@@ -252,7 +271,7 @@ func scanRun(row scannable) (*Run, error) {
 	if err := row.Scan(
 		&r.ID, &r.RequestID, &r.SessionID, &r.AgentID, &r.AgentVersion, &status,
 		&snap, &r.DefinitionHash, &r.UserMessage, &r.TraceID,
-		&r.LastEventSeq, &r.ErrorCode, &r.ErrorMessage, &r.CreatedAt, &r.UpdatedAt,
+		&r.LastEventSeq, &r.FencingToken, &r.ErrorCode, &r.ErrorMessage, &r.CreatedAt, &r.UpdatedAt,
 	); err != nil {
 		return nil, err
 	}

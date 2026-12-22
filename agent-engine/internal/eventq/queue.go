@@ -64,6 +64,16 @@ func (q *Queue) TrySend(ctx context.Context, e planner.Event) error {
 	}
 }
 
+// SendBlocking 阻塞入队（用于 DONE / ERROR 等不可丢弃的终态事件）。
+func (q *Queue) SendBlocking(ctx context.Context, e planner.Event) error {
+	select {
+	case q.ch <- e:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func (q *Queue) onFull(ctx context.Context, e planner.Event) error {
 	if q.policy == PolicyDropTokens && e.Type == planner.EventToken {
 		q.dropped.Add(1)

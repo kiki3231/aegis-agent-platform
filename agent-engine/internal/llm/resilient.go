@@ -201,18 +201,22 @@ func (c *ResilientClient) Chat(ctx context.Context, req Request, onChunk func(St
 		return nil, ctx.Err()
 	}
 
-	stream := onChunk != nil
-	attempts := 1
-	if !stream {
-		attempts = c.cfg.MaxRetries + 1
-	}
+	attempts := c.cfg.MaxRetries + 1
 
 	var lastErr error
 	for i := 0; i < attempts; i++ {
 		if err := c.breaker.Allow(); err != nil {
 			return nil, err
 		}
-		resp, err := c.inner.Chat(ctx, req, onChunk)
+		emittedChunk := false
+		var wrappedOnChunk func(StreamChunk)
+		if onChunk != nil {
+			wrappedOnChunk = func(ch StreamChunk) {
+				emittedChunk = true
+				onChunk(ch)
+			}
+		}
+		resp, err := c.inner.Chat(ctx, req, wrappedOnChunk)
 		if err == nil {
 			c.breaker.OnSuccess()
 			return resp, nil
@@ -225,7 +229,8 @@ func (c *ResilientClient) Chat(ctx context.Context, req Request, onChunk func(St
 			// 业务 4xx 等不计入熔断，避免用错误密钥打爆熔断
 			c.breaker.OnSuccess()
 		}
-		if stream || !retryable || i == attempts-1 {
+		// 已吐出首个 chunk 的流式响应禁止重试，避免客户端收到重复内容；首包前的 429/5xx 可安全退避重试
+		if emittedChunk || !retryable || i == attempts-1 {
 			break
 		}
 		backoff := c.backoff(i)

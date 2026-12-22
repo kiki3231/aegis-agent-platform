@@ -21,6 +21,7 @@ type Run struct {
 	UserMessage        string
 	TraceID            string
 	LastEventSeq       int64
+	FencingToken       int64
 	ErrorCode          string
 	ErrorMessage       string
 	CreatedAt          time.Time
@@ -33,9 +34,10 @@ type Event struct {
 	EventSeq  int64
 	EventType string
 	Data      []byte
-	AgentName string
-	RunStatus runstatus.Status
-	CreatedAt time.Time
+	AgentName    string
+	RunStatus    runstatus.Status
+	FencingToken int64
+	CreatedAt    time.Time
 }
 
 // CheckpointKind 安全检查点类型（LLM/工具前后）。

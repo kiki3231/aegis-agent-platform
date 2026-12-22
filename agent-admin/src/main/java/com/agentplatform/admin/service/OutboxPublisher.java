@@ -20,6 +20,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 事务 Outbox 发布器：轮询 PENDING 事件写入 etcd，失败保留 PENDING 以便最终一致。
@@ -45,6 +46,7 @@ public class OutboxPublisher {
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
     private Client etcdClient;
     private KV etcdKv;
+    private volatile boolean etcdInitialized;
 
     public OutboxPublisher(OutboxEventRepository outboxRepo,
                            ObjectMapper mapper,
@@ -54,14 +56,29 @@ public class OutboxPublisher {
         this.etcdEndpoints = etcdEndpoints;
     }
 
+    private static final long ETCD_OP_TIMEOUT_SECONDS = 5L;
+
     @PostConstruct
     void initEtcd() {
+        etcdInitialized = true;
+        ensureEtcdConnected();
+    }
+
+    private synchronized boolean ensureEtcdConnected() {
+        if (etcdKv != null) {
+            return true;
+        }
+        if (!etcdInitialized) {
+            return false;
+        }
         try {
             etcdClient = Client.builder().endpoints(etcdEndpoints).build();
             etcdKv = etcdClient.getKVClient();
             log.info("outbox_etcd_connected endpoints={}", etcdEndpoints);
+            return true;
         } catch (Exception e) {
             log.warn("outbox_etcd_unavailable: {} — PENDING 事件将积压直至 etcd 恢复", e.getMessage());
+            return false;
         }
     }
 
@@ -86,7 +103,7 @@ public class OutboxPublisher {
     @Scheduled(fixedDelayString = "${agent.outbox.poll-interval-ms:2000}")
     @Transactional
     public void publishPending() {
-        if (etcdKv == null) {
+        if (!ensureEtcdConnected()) {
             return;
         }
         List<OutboxEventEntity> batch = outboxRepo.lockPending(50);
@@ -108,9 +125,11 @@ public class OutboxPublisher {
     private void applyToEtcd(OutboxEventEntity ev) throws Exception {
         Map<String, Object> body = mapper.readValue(ev.getPayload(), MAP_TYPE);
         switch (ev.getEventType()) {
-            case EVENT_TOOL_DELETE -> etcdKv.delete(ByteSequence.from(ETCD_TOOL_PREFIX + payloadName(body, ev), StandardCharsets.UTF_8)).get();
+            case EVENT_TOOL_DELETE -> etcdKv.delete(ByteSequence.from(ETCD_TOOL_PREFIX + payloadName(body, ev), StandardCharsets.UTF_8))
+                    .get(ETCD_OP_TIMEOUT_SECONDS, TimeUnit.SECONDS);
             case EVENT_TOOL_UPSERT -> putEtcd(ETCD_TOOL_PREFIX, requireName(body, "TOOL_UPSERT"), ev.getPayload());
-            case EVENT_MCP_DELETE -> etcdKv.delete(ByteSequence.from(ETCD_MCP_PREFIX + payloadName(body, ev), StandardCharsets.UTF_8)).get();
+            case EVENT_MCP_DELETE -> etcdKv.delete(ByteSequence.from(ETCD_MCP_PREFIX + payloadName(body, ev), StandardCharsets.UTF_8))
+                    .get(ETCD_OP_TIMEOUT_SECONDS, TimeUnit.SECONDS);
             case EVENT_MCP_UPSERT -> putEtcd(ETCD_MCP_PREFIX, requireName(body, "MCP_UPSERT"), ev.getPayload());
             default -> throw new IllegalArgumentException("unsupported outbox event_type: " + ev.getEventType());
         }
@@ -120,7 +139,7 @@ public class OutboxPublisher {
         etcdKv.put(
                 ByteSequence.from(prefix + name, StandardCharsets.UTF_8),
                 ByteSequence.from(payload, StandardCharsets.UTF_8)
-        ).get();
+        ).get(ETCD_OP_TIMEOUT_SECONDS, TimeUnit.SECONDS);
     }
 
     private static String payloadName(Map<String, Object> body, OutboxEventEntity ev) {

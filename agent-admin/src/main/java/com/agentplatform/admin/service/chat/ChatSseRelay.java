@@ -23,7 +23,10 @@ public class ChatSseRelay {
         this.mapper = mapper;
     }
 
-    public void sendEvent(SseEmitter emitter, AgentEvent event) {
+    /**
+     * 向 SSE 客户端发送事件。返回 false 表示连接已断开或写入失败，调用方应取消上游 gRPC 流。
+     */
+    public boolean sendEvent(SseEmitter emitter, AgentEvent event) {
         try {
             SseEmitter.SseEventBuilder sse = SseEmitter.event()
                     .name(eventTypeName(event.getType()))
@@ -33,8 +36,10 @@ public class ChatSseRelay {
                 sse.id(sseId);
             }
             emitter.send(sse);
+            return true;
         } catch (Exception e) {
-            log.warn("sse_send_failed", e);
+            log.warn("sse_send_failed type={} err={}", event.getType(), e.getMessage());
+            return false;
         }
     }
 

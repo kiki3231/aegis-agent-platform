@@ -13,16 +13,32 @@ type Checker interface {
 	Ping(ctx context.Context) error
 }
 
-// Gate 控制 liveness/readiness。
+// Gate 控制 liveness/readiness，支持多个依赖探针（如 Redis + PostgreSQL）。
 type Gate struct {
-	ready   atomic.Bool
+	ready    atomic.Bool
+	checkers []namedChecker
+}
+
+type namedChecker struct {
+	name    string
 	checker Checker
 }
 
 func NewGate(checker Checker) *Gate {
-	g := &Gate{checker: checker}
+	g := &Gate{}
+	if checker != nil {
+		g.checkers = append(g.checkers, namedChecker{name: "redis", checker: checker})
+	}
 	g.ready.Store(true)
 	return g
+}
+
+// AddChecker 追加就绪依赖检查器（例如 PostgreSQL）。
+func (g *Gate) AddChecker(name string, checker Checker) {
+	if checker == nil {
+		return
+	}
+	g.checkers = append(g.checkers, namedChecker{name: name, checker: checker})
 }
 
 func (g *Gate) SetReady(v bool) { g.ready.Store(v) }
@@ -38,13 +54,15 @@ func (g *Gate) Register(mux *http.ServeMux) {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "not_ready"})
 			return
 		}
-		if g.checker != nil {
+		for _, nc := range g.checkers {
 			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-			defer cancel()
-			if err := g.checker.Ping(ctx); err != nil {
+			err := nc.checker.Ping(ctx)
+			cancel()
+			if err != nil {
 				writeJSON(w, http.StatusServiceUnavailable, map[string]string{
-					"status": "not_ready",
-					"error":  err.Error(),
+					"status":     "not_ready",
+					"dependency": nc.name,
+					"error":      err.Error(),
 				})
 				return
 			}

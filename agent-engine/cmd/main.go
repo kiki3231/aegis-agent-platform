@@ -155,10 +155,12 @@ func main() {
 	var runs runstore.Store = runstore.NewMemoryStore()
 	var invStore toolinv.Store = toolinv.NewMemoryStore()
 	var ragStore rag.Store = rag.NewMemoryStore()
+	var pgChecker health.Checker
 	if cfg.PostgresDSN != "" {
 		pgCtx, pgCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		if pg, err := runstore.NewPostgresStore(pgCtx, cfg.PostgresDSN); err == nil {
 			runs = pg
+			pgChecker = pg.Pool()
 			invStore = toolinv.NewPostgresStoreFromPool(pg.Pool())
 			ragStore = rag.NewPostgresStore(pg.Pool())
 			slog.Info("run_store", "mode", "postgres")
@@ -214,6 +216,9 @@ func main() {
 	sessions := agentrt.NewSessionManager()
 
 	gate := health.NewGate(leaseMgr)
+	if pgChecker != nil {
+		gate.AddChecker("postgres", pgChecker)
+	}
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", promhttp.Handler())
 	gate.Register(mux)

@@ -86,11 +86,33 @@ func TestResilientNoRetryOn400(t *testing.T) {
 	}
 }
 
-func TestResilientNoRetryWhenStreaming(t *testing.T) {
+func TestResilientRetriesStreamingBeforeFirstChunk(t *testing.T) {
 	stub := &stubClient{fn: func(ctx context.Context, n int) (*Response, error) {
-		return nil, &HTTPStatusError{StatusCode: 503, Body: "unavailable"}
+		if n < 3 {
+			return nil, &HTTPStatusError{StatusCode: 503, Body: "unavailable"}
+		}
+		return &Response{Content: "ok"}, nil
 	}}
 	client := WithResilience(stub, ResilienceConfig{
+		MaxRetries:         3,
+		BaseBackoff:        time.Millisecond,
+		FailureThreshold:   100,
+		MaxConcurrentCalls: 4,
+	}).(*ResilientClient)
+	client.sleep = func(ctx context.Context, d time.Duration) error { return nil }
+
+	resp, err := client.Chat(context.Background(), Request{}, func(StreamChunk) {})
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if resp.Content != "ok" || stub.calls.Load() != 3 {
+		t.Fatalf("want retry to succeed on attempt 3; got content=%q calls=%d", resp.Content, stub.calls.Load())
+	}
+}
+
+func TestResilientNoRetryStreamingAfterChunk(t *testing.T) {
+	var calls atomic.Int32
+	client := WithResilience(&chunkThenErrClient{calls: &calls}, ResilienceConfig{
 		MaxRetries:         5,
 		BaseBackoff:        time.Millisecond,
 		FailureThreshold:   100,
@@ -102,9 +124,21 @@ func TestResilientNoRetryWhenStreaming(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error")
 	}
-	if stub.calls.Load() != 1 {
-		t.Fatalf("stream must not retry; calls=%d", stub.calls.Load())
+	if calls.Load() != 1 {
+		t.Fatalf("stream after emitting chunk must not retry; calls=%d", calls.Load())
 	}
+}
+
+type chunkThenErrClient struct {
+	calls *atomic.Int32
+}
+
+func (c *chunkThenErrClient) Chat(_ context.Context, _ Request, onChunk func(StreamChunk)) (*Response, error) {
+	c.calls.Add(1)
+	if onChunk != nil {
+		onChunk(StreamChunk{ContentDelta: "partial"})
+	}
+	return nil, &HTTPStatusError{StatusCode: 503, Body: "mid-stream fail"}
 }
 
 func TestCircuitOpensAndFailFast(t *testing.T) {

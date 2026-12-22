@@ -220,13 +220,15 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 		_ = s.leases.Release(context.Background(), leaseHandle)
 	}()
 
-	// 续租 goroutine
-	renewCtx, renewCancel := context.WithCancel(context.Background())
-	defer renewCancel()
-	go s.renewLoop(renewCtx, leaseHandle)
-
 	ctx, done := s.sessions.Track(stream.Context(), sessionID)
 	defer done()
+	runExecCtx, runExecCancel := context.WithCancel(ctx)
+	defer runExecCancel()
+
+	// 续租 goroutine：续租失败立即 cancel 执行上下文，禁止失租后继续调用 LLM / 工具
+	renewCtx, renewCancel := context.WithCancel(context.Background())
+	defer renewCancel()
+	go s.renewLoop(renewCtx, leaseHandle, runExecCancel)
 
 	var resumeState *planner.ResumeState
 	if !created && !runstatus.Terminal(run.Status) {
@@ -272,12 +274,18 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 	})
 
 	events := eventq.New(s.queueSize, s.queuePolicy)
+	senderStopped := make(chan struct{})
 	sendDone := make(chan error, 1)
 	go func() {
+		defer close(senderStopped)
 		for e := range events.C() {
-			if err := s.leases.Assert(context.Background(), leaseHandle); err != nil {
-				slog.Warn("event_write_fenced", "run_id", runID, "err", err)
-				sendDone <- err
+			opCtx, opCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			assertErr := s.leases.Assert(opCtx, leaseHandle)
+			if assertErr != nil {
+				opCancel()
+				slog.Warn("event_write_fenced", "run_id", runID, "err", assertErr)
+				runExecCancel()
+				sendDone <- assertErr
 				return
 			}
 			n := seq.Add(1)
@@ -294,22 +302,33 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 				status = agentpb.RunStatus_WAITING_CONFIRM
 				rs = runstatus.WaitingConfirm
 			}
-			if err := s.runs.AppendEvent(context.Background(), runstore.Event{
-				RunID:     runID,
-				EventSeq:  n,
-				EventType: string(e.Type),
-				Data:      e.Data,
-				AgentName: e.AgentName,
-				RunStatus: rs,
-			}); err != nil {
-				metrics.EventPersistFailed.Inc()
-				slog.Error("event_persist_failed", "run_id", runID, "seq", n, "type", e.Type, "err", err)
-				if latest, gerr := s.runs.GetByID(context.Background(), runID); gerr == nil && !runstatus.Terminal(latest.Status) {
-					_ = s.runs.UpdateStatus(context.Background(), runID, latest.Status, runstatus.Failed, "EVENT_PERSIST_FAILED", err.Error())
+			appendErr := s.runs.AppendEvent(opCtx, runstore.Event{
+				RunID:        runID,
+				EventSeq:     n,
+				EventType:    string(e.Type),
+				Data:         e.Data,
+				AgentName:    e.AgentName,
+				RunStatus:    rs,
+				FencingToken: leaseHandle.Token,
+			})
+			opCancel()
+			if appendErr != nil {
+				if errors.Is(appendErr, runstore.ErrFenced) {
+					slog.Warn("event_append_fenced", "run_id", runID, "seq", n, "token", leaseHandle.Token)
+					runExecCancel()
+					sendDone <- lease.ErrFenced
+					return
 				}
+				metrics.EventPersistFailed.Inc()
+				slog.Error("event_persist_failed", "run_id", runID, "seq", n, "type", e.Type, "err", appendErr)
+				pCtx, pCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				if latest, gerr := s.runs.GetByID(pCtx, runID); gerr == nil && !runstatus.Terminal(latest.Status) {
+					_ = s.runs.UpdateStatus(pCtx, runID, latest.Status, runstatus.Failed, "EVENT_PERSIST_FAILED", appendErr.Error())
+				}
+				pCancel()
 				payload, _ := json.Marshal(map[string]string{
 					"code":    "EVENT_PERSIST_FAILED",
-					"message": "事件落库失败，未推送该事件: " + err.Error(),
+					"message": "事件落库失败，未推送该事件: " + appendErr.Error(),
 				})
 				_ = stream.Send(&agentpb.AgentEvent{
 					SessionId:   e.SessionID,
@@ -321,6 +340,7 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 					RunId:       runID,
 					RunStatus:   agentpb.RunStatus_FAILED,
 				})
+				runExecCancel()
 				sendDone <- errEventPersistFailed
 				return
 			}
@@ -328,6 +348,7 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 				continue
 			}
 			if err := stream.Send(toProtoEvent(e, runID, n, status)); err != nil {
+				runExecCancel()
 				sendDone <- err
 				return
 			}
@@ -353,7 +374,7 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 		RunID:        runID,
 	}
 
-	runCtx, span := otelx.Start(ctx, otelx.SpanAgentRun,
+	runCtx, span := otelx.Start(runExecCtx, otelx.SpanAgentRun,
 		attribute.String("run.id", runID),
 		attribute.String("session.id", sessionID),
 		attribute.String("agent.id", req.GetAgentId()),
@@ -378,6 +399,8 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 		}
 	}
 
+	termCtx, termCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer termCancel()
 	if runErr != nil {
 		code := "INTERNAL"
 		switch {
@@ -391,7 +414,9 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 			code = "TIMEOUT"
 		}
 		payload, _ := json.Marshal(map[string]string{"code": code, "message": runErr.Error()})
-		_ = events.TrySend(context.Background(), planner.Event{SessionID: sessionID, Type: planner.EventError, Data: payload, TimestampMs: time.Now().UnixMilli()})
+		if err := sendTerminalEvent(termCtx, events, senderStopped, planner.Event{SessionID: sessionID, Type: planner.EventError, Data: payload, TimestampMs: time.Now().UnixMilli()}); err != nil {
+			slog.Warn("terminal_error_enqueue_failed", "run_id", runID, "err", err)
+		}
 	} else {
 		payload, _ := json.Marshal(map[string]any{
 			"final_answer": result.Answer,
@@ -400,7 +425,9 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 			"run_id":       runID,
 			"request_id":   requestID,
 		})
-		_ = events.TrySend(context.Background(), planner.Event{SessionID: sessionID, Type: planner.EventDone, Data: payload, TimestampMs: time.Now().UnixMilli()})
+		if err := sendTerminalEvent(termCtx, events, senderStopped, planner.Event{SessionID: sessionID, Type: planner.EventDone, Data: payload, TimestampMs: time.Now().UnixMilli()}); err != nil {
+			slog.Warn("terminal_done_enqueue_failed", "run_id", runID, "err", err)
+		}
 	}
 
 	events.Close()
@@ -419,7 +446,28 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 	return nil
 }
 
-func (s *EngineServer) renewLoop(ctx context.Context, h lease.Handle) {
+func sendTerminalEvent(ctx context.Context, q *eventq.Queue, senderStopped <-chan struct{}, e planner.Event) error {
+	// 若发送协程已经退出（例如落库失败/fenced/流断开），避免向已无人消费的队列阻塞
+	select {
+	case <-senderStopped:
+		return errors.New("event sender already stopped")
+	default:
+	}
+	stopCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		select {
+		case <-senderStopped:
+			cancel()
+		case <-stopCtx.Done():
+		}
+	}()
+	return q.SendBlocking(stopCtx, e)
+}
+
+func (s *EngineServer) renewLoop(ctx context.Context, h lease.Handle, onLost context.CancelFunc) {
 	interval := h.TTL / 3
 	if interval < time.Second {
 		interval = time.Second
@@ -432,7 +480,10 @@ func (s *EngineServer) renewLoop(ctx context.Context, h lease.Handle) {
 			return
 		case <-ticker.C:
 			if err := s.leases.Renew(ctx, h); err != nil {
-				slog.Warn("lease_renew_failed", "run_id", h.RunID, "err", err)
+				slog.Warn("lease_renew_failed_cancelling_run", "run_id", h.RunID, "err", err)
+				if onLost != nil {
+					onLost()
+				}
 				return
 			}
 		}

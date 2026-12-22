@@ -98,13 +98,17 @@ func (r *Resumer) Resume(ctx context.Context, run *runstore.Run, leaseHandle lea
 			rs = runstatus.WaitingConfirm
 		}
 		if err := r.Runs.AppendEvent(c, runstore.Event{
-			RunID:     run.ID,
-			EventSeq:  n,
-			EventType: string(e.Type),
-			Data:      e.Data,
-			AgentName: e.AgentName,
-			RunStatus: rs,
+			RunID:        run.ID,
+			EventSeq:     n,
+			EventType:    string(e.Type),
+			Data:         e.Data,
+			AgentName:    e.AgentName,
+			RunStatus:    rs,
+			FencingToken: leaseHandle.Token,
 		}); err != nil {
+			if errors.Is(err, runstore.ErrFenced) {
+				return lease.ErrFenced
+			}
 			metrics.EventPersistFailed.Inc()
 			slog.Error("recovery_event_persist_failed", "run_id", run.ID, "seq", n, "err", err)
 			return err

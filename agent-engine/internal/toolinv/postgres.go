@@ -76,6 +76,10 @@ func (s *PostgresStore) Prepare(ctx context.Context, p PrepareParams) (*Invocati
 		}
 	}
 
+	// 使用 SAVEPOINT 处理 23505 唯一冲突，避免 PG 事务进入 25P02 aborted 状态
+	if _, spErr := tx.Exec(ctx, `SAVEPOINT sp_prepare_inv`); spErr != nil {
+		return nil, false, spErr
+	}
 	const q = `
 INSERT INTO tool_invocations (
   id, run_id, tool_name, call_id, status, idempotency_key, arguments, result_body
@@ -87,6 +91,9 @@ RETURNING id, run_id, tool_name, COALESCE(call_id,''), status, COALESCE(idempote
 	))
 	if err != nil {
 		if p.IdempotencyKey != "" && isUniqueViolation(err) {
+			if _, rbErr := tx.Exec(ctx, `ROLLBACK TO SAVEPOINT sp_prepare_inv`); rbErr != nil {
+				return nil, false, err
+			}
 			existing, gerr := s.getByIdemTx(ctx, tx, p.IdempotencyKey)
 			if gerr != nil {
 				return nil, false, err

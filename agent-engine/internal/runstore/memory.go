@@ -108,6 +108,14 @@ func (s *MemoryStore) AppendEvent(_ context.Context, e Event) error {
 	if !ok {
 		return ErrNotFound
 	}
+	if e.FencingToken > 0 {
+		if e.FencingToken < r.FencingToken {
+			return ErrFenced
+		}
+		if e.FencingToken > r.FencingToken {
+			r.FencingToken = e.FencingToken
+		}
+	}
 	list := s.events[e.RunID]
 	for _, existing := range list {
 		if existing.EventSeq == e.EventSeq {
@@ -119,7 +127,7 @@ func (s *MemoryStore) AppendEvent(_ context.Context, e Event) error {
 	if e.EventSeq > r.LastEventSeq {
 		r.LastEventSeq = e.EventSeq
 	}
-	if e.RunStatus != "" {
+	if e.RunStatus != "" && !runstatus.Terminal(r.Status) {
 		r.Status = e.RunStatus
 	}
 	r.UpdatedAt = time.Now().UTC()

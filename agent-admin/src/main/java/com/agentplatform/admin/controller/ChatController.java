@@ -28,7 +28,7 @@ public class ChatController {
     }
 
     /**
-     * Chat SSE。支持标准 {@code Last-Event-ID} 续传（优先于 body.resumeFromSeq）。
+     * Chat SSE。支持标准 {@code Last-Event-ID} 续传（当 body.resumeFromSeq 未指定时生效）。
      */
     @PostMapping(value = "/chat", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter chat(

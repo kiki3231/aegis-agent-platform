@@ -50,6 +50,7 @@ func TestStreamableHTTPAttachAndCall(t *testing.T) {
 	if err := mgr.AttachHTTP(ctx, HTTPConfig{
 		Name:                 "remote",
 		Endpoint:             httpSrv.URL,
+		HTTPClient:           httpSrv.Client(),
 		DisableStandaloneSSE: true,
 		MaxRetries:           &zero,
 		HealthTimeout:        3 * time.Second,
@@ -111,7 +112,7 @@ func TestHTTPServerDownHealthFails(t *testing.T) {
 	defer mgr.Close()
 	zero := 0
 	if err := mgr.AttachHTTP(ctx, HTTPConfig{
-		Name: "remote", Endpoint: httpSrv.URL, DisableStandaloneSSE: true, MaxRetries: &zero,
+		Name: "remote", Endpoint: httpSrv.URL, HTTPClient: httpSrv.Client(), DisableStandaloneSSE: true, MaxRetries: &zero,
 	}); err != nil {
 		t.Fatal(err)
 	}

@@ -154,9 +154,13 @@ func (r *Runner) runDelegatedWorker(
 		budget = limits.TokenBudget
 	}
 
-	// Worker 独立上下文：不继承 Supervisor 历史，仅传入 task。
-	// allowDelegate=false：禁止再注入 delegate_to_*（即使定义误带 workers）。
-	result, err := r.runOnce(ctx, sessionID, workerName, workerDef, nil, args.Task, budget, limits, emitter, extras, false)
+	// Worker 独立上下文：不继承 Supervisor 历史，不共享 Supervisor 的 Checkpoints/Resume，避免检查点互踩与恢复串台。
+	// 仅透传 RunID 供工具审计关联；allowDelegate=false 禁止再注入 delegate_to_*。
+	var workerExtras *RunExtras
+	if extras != nil && extras.RunID != "" {
+		workerExtras = &RunExtras{RunID: extras.RunID}
+	}
+	result, err := r.runOnce(ctx, sessionID, workerName, workerDef, nil, args.Task, budget, limits, emitter, workerExtras, false)
 	obs := DelegateObservation{
 		Worker:     workerName,
 		DurationMs: time.Since(start).Milliseconds(),
