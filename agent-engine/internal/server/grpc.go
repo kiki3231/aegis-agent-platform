@@ -12,6 +12,7 @@ import (
 
 	"github.com/agent-platform/agent-engine/api/agentpb"
 	agentrt "github.com/agent-platform/agent-engine/internal/agent"
+	"github.com/agent-platform/agent-engine/internal/controlbus"
 	"github.com/agent-platform/agent-engine/internal/eventq"
 	"github.com/agent-platform/agent-engine/internal/lease"
 	"github.com/agent-platform/agent-engine/internal/llm"
@@ -23,10 +24,15 @@ import (
 	"github.com/agent-platform/agent-engine/internal/runstore"
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/attribute"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/encoding/protojson"
 )
 
-const defaultLeaseTTL = 30 * time.Second
+const (
+	defaultLeaseTTL        = 30 * time.Second
+	eventBatchMax          = 32
+	eventBatchFlushTimeout = 50 * time.Millisecond
+)
 
 // errEventPersistFailed AppendEvent 失败：事件未推送，流已发终态 ERROR。
 var errEventPersistFailed = errors.New("event persist failed")
@@ -45,6 +51,7 @@ type EngineServer struct {
 	leaseTTL    time.Duration
 	queueSize   int
 	queuePolicy eventq.Policy
+	controlBus  controlbus.Bus
 }
 
 // EngineDeps 构造 EngineServer 的依赖。
@@ -59,6 +66,7 @@ type EngineDeps struct {
 	LeaseTTL    time.Duration
 	QueueSize   int
 	QueuePolicy eventq.Policy
+	ControlBus  controlbus.Bus // 可选：多实例跨节点 Cancel/Confirm 广播
 }
 
 func NewEngineServer(runner *agentrt.Runner, sessions *agentrt.SessionManager, hub *planner.ConfirmHub, runs runstore.Store) *EngineServer {
@@ -97,6 +105,7 @@ func NewEngineServerWith(d EngineDeps) *EngineServer {
 		leaseTTL:    d.LeaseTTL,
 		queueSize:   d.QueueSize,
 		queuePolicy: d.QueuePolicy,
+		controlBus:  d.ControlBus,
 	}
 }
 
@@ -118,10 +127,16 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 		return s.sendError(stream, sessionID, candidateRunID, 0, "INTERNAL", "缺少 Agent 定义")
 	}
 
-	// 四级限流：过载快速拒绝，不启动执行路径。
+	// 四级限流：优先使用 gRPC metadata 中的真实用户 ID（x-user-id），缺失时回退 sessionID
+	userKey := sessionID
+	if md, ok := metadata.FromIncomingContext(stream.Context()); ok {
+		if vals := md.Get("x-user-id"); len(vals) > 0 && strings.TrimSpace(vals[0]) != "" {
+			userKey = strings.TrimSpace(vals[0])
+		}
+	}
 	model := def.Model
 	rlKey := ratelimit.Key{
-		User:  sessionID, // 协议暂无独立 user_id，以 session 作为用户维
+		User:  userKey,
 		Agent: req.GetAgentId(),
 		Model: model,
 	}
@@ -278,49 +293,67 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 	sendDone := make(chan error, 1)
 	go func() {
 		defer close(senderStopped)
-		for e := range events.C() {
+		type pendingItem struct {
+			ev     planner.Event
+			storeE runstore.Event
+			status agentpb.RunStatus
+		}
+		batch := make([]pendingItem, 0, eventBatchMax)
+		timer := time.NewTimer(eventBatchFlushTimeout)
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		defer timer.Stop()
+		timerActive := false
+		resetTimer := func() {
+			if !timerActive {
+				timer.Reset(eventBatchFlushTimeout)
+				timerActive = true
+			}
+		}
+		stopTimer := func() {
+			if timerActive {
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				timerActive = false
+			}
+		}
+
+		// flushBatch：1 次 Redis Assert + 1 次 PG 单事务批量写入；成功后按原顺序逐条推送（维持 persist-before-send 不变量）。
+		flushBatch := func() error {
+			if len(batch) == 0 {
+				return nil
+			}
+			stopTimer()
 			opCtx, opCancel := context.WithTimeout(context.Background(), 5*time.Second)
-			assertErr := s.leases.Assert(opCtx, leaseHandle)
-			if assertErr != nil {
+			if assertErr := s.leases.Assert(opCtx, leaseHandle); assertErr != nil {
 				opCancel()
 				slog.Warn("event_write_fenced", "run_id", runID, "err", assertErr)
 				runExecCancel()
-				sendDone <- assertErr
-				return
+				return assertErr
 			}
-			n := seq.Add(1)
-			status := agentpb.RunStatus_RUNNING
-			rs := runstatus.Running
-			switch e.Type {
-			case planner.EventDone:
-				status = agentpb.RunStatus_SUCCEEDED
-				rs = runstatus.Succeeded
-			case planner.EventError:
-				status = agentpb.RunStatus_FAILED
-				rs = runstatus.Failed
-			case planner.EventConfirmRequest:
-				status = agentpb.RunStatus_WAITING_CONFIRM
-				rs = runstatus.WaitingConfirm
+			storeEvents := make([]runstore.Event, len(batch))
+			for i, item := range batch {
+				storeEvents[i] = item.storeE
 			}
-			appendErr := s.runs.AppendEvent(opCtx, runstore.Event{
-				RunID:        runID,
-				EventSeq:     n,
-				EventType:    string(e.Type),
-				Data:         e.Data,
-				AgentName:    e.AgentName,
-				RunStatus:    rs,
-				FencingToken: leaseHandle.Token,
-			})
+			appendErr := s.runs.AppendEventsBatch(opCtx, storeEvents)
 			opCancel()
 			if appendErr != nil {
 				if errors.Is(appendErr, runstore.ErrFenced) {
-					slog.Warn("event_append_fenced", "run_id", runID, "seq", n, "token", leaseHandle.Token)
+					slog.Warn("event_append_fenced", "run_id", runID, "token", leaseHandle.Token)
 					runExecCancel()
-					sendDone <- lease.ErrFenced
-					return
+					return lease.ErrFenced
 				}
+				lastItem := batch[len(batch)-1]
 				metrics.EventPersistFailed.Inc()
-				slog.Error("event_persist_failed", "run_id", runID, "seq", n, "type", e.Type, "err", appendErr)
+				slog.Error("event_persist_failed", "run_id", runID, "batch_size", len(batch), "type", lastItem.ev.Type, "err", appendErr)
 				pCtx, pCancel := context.WithTimeout(context.Background(), 5*time.Second)
 				if latest, gerr := s.runs.GetByID(pCtx, runID); gerr == nil && !runstatus.Terminal(latest.Status) {
 					_ = s.runs.UpdateStatus(pCtx, runID, latest.Status, runstatus.Failed, "EVENT_PERSIST_FAILED", appendErr.Error())
@@ -331,38 +364,96 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 					"message": "事件落库失败，未推送该事件: " + appendErr.Error(),
 				})
 				_ = stream.Send(&agentpb.AgentEvent{
-					SessionId:   e.SessionID,
+					SessionId:   lastItem.ev.SessionID,
 					Type:        agentpb.AgentEvent_ERROR,
 					Data:        string(payload),
 					TimestampMs: time.Now().UnixMilli(),
-					AgentName:   e.AgentName,
-					EventSeq:    n,
+					AgentName:   lastItem.ev.AgentName,
+					EventSeq:    lastItem.storeE.EventSeq,
 					RunId:       runID,
 					RunStatus:   agentpb.RunStatus_FAILED,
 				})
 				runExecCancel()
-				sendDone <- errEventPersistFailed
-				return
+				return errEventPersistFailed
 			}
-			if !shouldEmitSeq(n, resumeFrom) {
-				continue
+			for _, item := range batch {
+				if !shouldEmitSeq(item.storeE.EventSeq, resumeFrom) {
+					continue
+				}
+				if err := stream.Send(toProtoEvent(item.ev, runID, item.storeE.EventSeq, item.status)); err != nil {
+					runExecCancel()
+					return err
+				}
+				firstEventOnce.Do(func() {
+					metrics.FirstEventLatency.Observe(time.Since(chatStart).Seconds())
+				})
 			}
-			if err := stream.Send(toProtoEvent(e, runID, n, status)); err != nil {
-				runExecCancel()
-				sendDone <- err
-				return
+			batch = batch[:0]
+			return nil
+		}
+
+		ch := events.C()
+		for {
+			select {
+			case e, ok := <-ch:
+				if !ok {
+					if err := flushBatch(); err != nil {
+						sendDone <- err
+						return
+					}
+					if n := events.Dropped(); n > 0 {
+						metrics.EventQueueDropped.Add(float64(n))
+					}
+					if n := events.Rejected(); n > 0 {
+						metrics.EventQueueRejected.Add(float64(n))
+					}
+					sendDone <- nil
+					return
+				}
+				n := seq.Add(1)
+				status := agentpb.RunStatus_RUNNING
+				rs := runstatus.Running
+				switch e.Type {
+				case planner.EventDone:
+					status = agentpb.RunStatus_SUCCEEDED
+					rs = runstatus.Succeeded
+				case planner.EventError:
+					status = agentpb.RunStatus_FAILED
+					rs = runstatus.Failed
+				case planner.EventConfirmRequest:
+					status = agentpb.RunStatus_WAITING_CONFIRM
+					rs = runstatus.WaitingConfirm
+				}
+				batch = append(batch, pendingItem{
+					ev: e,
+					storeE: runstore.Event{
+						RunID:        runID,
+						EventSeq:     n,
+						EventType:    string(e.Type),
+						Data:         e.Data,
+						AgentName:    e.AgentName,
+						RunStatus:    rs,
+						FencingToken: leaseHandle.Token,
+					},
+					status: status,
+				})
+				// 非 TOKEN 边界事件或满批立即落库并推送；纯 TOKEN 流合并批量落库（≤50ms）
+				if e.Type != planner.EventToken || len(batch) >= eventBatchMax {
+					if err := flushBatch(); err != nil {
+						sendDone <- err
+						return
+					}
+				} else {
+					resetTimer()
+				}
+			case <-timer.C:
+				timerActive = false
+				if err := flushBatch(); err != nil {
+					sendDone <- err
+					return
+				}
 			}
-			firstEventOnce.Do(func() {
-				metrics.FirstEventLatency.Observe(time.Since(chatStart).Seconds())
-			})
 		}
-		if n := events.Dropped(); n > 0 {
-			metrics.EventQueueDropped.Add(float64(n))
-		}
-		if n := events.Rejected(); n > 0 {
-			metrics.EventQueueRejected.Add(float64(n))
-		}
-		sendDone <- nil
 	}()
 
 	emitter := events.Emitter()
@@ -559,19 +650,35 @@ func mapRunStatus(s runstatus.Status) agentpb.RunStatus {
 	}
 }
 
-// CancelSession 用户主动终止
-func (s *EngineServer) CancelSession(_ context.Context, ref *agentpb.SessionRef) (*agentpb.Empty, error) {
-	ok := s.sessions.Cancel(ref.GetSessionId())
-	slog.Info("cancel_session", "session", ref.GetSessionId(), "found", ok)
+// CancelSession 用户主动终止（本地取消 + Redis Pub/Sub 跨实例广播）
+func (s *EngineServer) CancelSession(ctx context.Context, ref *agentpb.SessionRef) (*agentpb.Empty, error) {
+	sid := ref.GetSessionId()
+	ok := s.sessions.Cancel(sid)
+	if !ok && s.controlBus != nil {
+		if err := s.controlBus.PublishCancel(ctx, sid); err != nil {
+			slog.Warn("cancel_session_broadcast_failed", "session", sid, "err", err)
+		}
+	}
+	slog.Info("cancel_session", "session", sid, "local_found", ok, "broadcast", !ok && s.controlBus != nil)
 	return &agentpb.Empty{}, nil
 }
 
-// ConfirmToolCall 危险工具确认应答
-func (s *EngineServer) ConfirmToolCall(_ context.Context, c *agentpb.ToolConfirmation) (*agentpb.Empty, error) {
+// ConfirmToolCall 危险工具确认应答（本地唤醒 + Redis Pub/Sub 跨实例广播）
+func (s *EngineServer) ConfirmToolCall(ctx context.Context, c *agentpb.ToolConfirmation) (*agentpb.Empty, error) {
 	s.confirmHub.Resolve(c.GetSessionId(), c.GetCallId(), planner.ConfirmDecision{
 		Approved: c.GetApproved(),
 		Reason:   c.GetReason(),
 	})
+	if s.controlBus != nil {
+		if err := s.controlBus.PublishConfirm(ctx, controlbus.ConfirmMsg{
+			SessionID: c.GetSessionId(),
+			CallID:    c.GetCallId(),
+			Approved:  c.GetApproved(),
+			Reason:    c.GetReason(),
+		}); err != nil {
+			slog.Warn("confirm_broadcast_failed", "session", c.GetSessionId(), "call_id", c.GetCallId(), "err", err)
+		}
+	}
 	return &agentpb.Empty{}, nil
 }
 

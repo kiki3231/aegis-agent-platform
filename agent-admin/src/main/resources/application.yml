@@ -45,10 +45,12 @@ agent:
     poll-interval-ms: ${OUTBOX_POLL_INTERVAL_MS:2000}
   chat:
     session-lock-ttl-seconds: ${SESSION_LOCK_TTL_SECONDS:120}
-    # 有界 SSE 执行池：满则 OVERLOADED，禁止无限 new Thread
+    # 异步非阻塞 SSE 在途上限（不再受阻塞线程数 96 限制）
+    max-in-flight: ${CHAT_MAX_IN_FLIGHT:1000}
+    # 仅用于短时 DB 准备与异步事件落库任务的有界池
     executor-core-size: ${CHAT_EXECUTOR_CORE:4}
     executor-max-size: ${CHAT_EXECUTOR_MAX:32}
-    executor-queue-size: ${CHAT_EXECUTOR_QUEUE:64}
+    executor-queue-size: ${CHAT_EXECUTOR_QUEUE:256}
   kafka:
     # 本机 Admin → Compose Kafka EXTERNAL 监听；容器内应改为 kafka:9092
     brokers: ${KAFKA_BROKERS:localhost:9094}

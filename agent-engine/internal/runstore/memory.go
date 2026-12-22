@@ -101,36 +101,57 @@ func (s *MemoryStore) UpdateStatus(_ context.Context, runID string, from, to run
 	return nil
 }
 
-func (s *MemoryStore) AppendEvent(_ context.Context, e Event) error {
+func (s *MemoryStore) AppendEvent(ctx context.Context, e Event) error {
+	return s.AppendEventsBatch(ctx, []Event{e})
+}
+
+func (s *MemoryStore) AppendEventsBatch(_ context.Context, events []Event) error {
+	if len(events) == 0 {
+		return nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	r, ok := s.byID[e.RunID]
+	runID := events[0].RunID
+	r, ok := s.byID[runID]
 	if !ok {
 		return ErrNotFound
 	}
-	if e.FencingToken > 0 {
-		if e.FencingToken < r.FencingToken {
+	var maxToken int64
+	for _, e := range events {
+		if e.FencingToken > maxToken {
+			maxToken = e.FencingToken
+		}
+	}
+	if maxToken > 0 {
+		if maxToken < r.FencingToken {
 			return ErrFenced
 		}
-		if e.FencingToken > r.FencingToken {
-			r.FencingToken = e.FencingToken
+		if maxToken > r.FencingToken {
+			r.FencingToken = maxToken
 		}
 	}
-	list := s.events[e.RunID]
+	list := s.events[runID]
+	existingSeqs := make(map[int64]struct{}, len(list))
 	for _, existing := range list {
-		if existing.EventSeq == e.EventSeq {
-			return nil // 幂等：相同序号视为已写入
+		existingSeqs[existing.EventSeq] = struct{}{}
+	}
+	now := time.Now().UTC()
+	for _, e := range events {
+		if _, dup := existingSeqs[e.EventSeq]; dup {
+			continue
+		}
+		existingSeqs[e.EventSeq] = struct{}{}
+		e.CreatedAt = now
+		list = append(list, e)
+		if e.EventSeq > r.LastEventSeq {
+			r.LastEventSeq = e.EventSeq
+		}
+		if e.RunStatus != "" && !runstatus.Terminal(r.Status) {
+			r.Status = e.RunStatus
 		}
 	}
-	e.CreatedAt = time.Now().UTC()
-	s.events[e.RunID] = append(list, e)
-	if e.EventSeq > r.LastEventSeq {
-		r.LastEventSeq = e.EventSeq
-	}
-	if e.RunStatus != "" && !runstatus.Terminal(r.Status) {
-		r.Status = e.RunStatus
-	}
-	r.UpdatedAt = time.Now().UTC()
+	s.events[runID] = list
+	r.UpdatedAt = now
 	return nil
 }
 

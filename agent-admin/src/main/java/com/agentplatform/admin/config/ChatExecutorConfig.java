@@ -22,7 +22,7 @@ public class ChatExecutorConfig {
     public ExecutorService chatExecutor(
             @Value("${agent.chat.executor-core-size:4}") int core,
             @Value("${agent.chat.executor-max-size:32}") int max,
-            @Value("${agent.chat.executor-queue-size:64}") int queueSize) {
+            @Value("${agent.chat.executor-queue-size:256}") int queueSize) {
         AtomicInteger seq = new AtomicInteger();
         ThreadFactory tf = r -> {
             Thread t = new Thread(r, "chat-sse-" + seq.incrementAndGet());

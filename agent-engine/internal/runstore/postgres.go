@@ -115,6 +115,41 @@ WHERE id=$4 AND status=$5`, string(to), errCode, errMsg, runID, string(from))
 }
 
 func (s *PostgresStore) AppendEvent(ctx context.Context, e Event) error {
+	return s.AppendEventsBatch(ctx, []Event{e})
+}
+
+// AppendEventsBatch 在单事务 + 单次 fencing 校验 + 单条 UNNEST 批量插入内写入多条事件，
+// 将逐 token 流式的 N 次事务/锁竞争收敛为 1 次。
+func (s *PostgresStore) AppendEventsBatch(ctx context.Context, events []Event) error {
+	if len(events) == 0 {
+		return nil
+	}
+	runID := events[0].RunID
+	var maxSeq int64
+	var maxToken int64
+	finalStatus := ""
+	seqs := make([]int64, len(events))
+	types := make([]string, len(events))
+	datas := make([]string, len(events))
+	agents := make([]string, len(events))
+	statuses := make([]string, len(events))
+	for i, e := range events {
+		seqs[i] = e.EventSeq
+		types[i] = e.EventType
+		datas[i] = nullableJSON(e.Data)
+		agents[i] = e.AgentName
+		statuses[i] = string(e.RunStatus)
+		if e.EventSeq > maxSeq {
+			maxSeq = e.EventSeq
+		}
+		if e.FencingToken > maxToken {
+			maxToken = e.FencingToken
+		}
+		if e.RunStatus != "" {
+			finalStatus = string(e.RunStatus)
+		}
+	}
+
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -135,13 +170,13 @@ SET last_event_seq = GREATEST(last_event_seq, $2),
     END,
     updated_at = now()
 WHERE id=$1 AND ($4 <= 0 OR fencing_token <= $4)`,
-		e.RunID, e.EventSeq, string(e.RunStatus), e.FencingToken)
+		runID, maxSeq, finalStatus, maxToken)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
 		var exists bool
-		if qerr := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM agent_runs WHERE id=$1)`, e.RunID).Scan(&exists); qerr != nil {
+		if qerr := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM agent_runs WHERE id=$1)`, runID).Scan(&exists); qerr != nil {
 			return qerr
 		}
 		if !exists {
@@ -151,9 +186,9 @@ WHERE id=$1 AND ($4 <= 0 OR fencing_token <= $4)`,
 	}
 	_, err = tx.Exec(ctx, `
 INSERT INTO run_events (run_id, event_seq, event_type, data, agent_name, run_status)
-VALUES ($1,$2,$3,$4::jsonb,$5,$6)
+SELECT $1, unnest($2::bigint[]), unnest($3::text[]), unnest($4::text[])::jsonb, unnest($5::text[]), unnest($6::text[])
 ON CONFLICT (run_id, event_seq) DO NOTHING`,
-		e.RunID, e.EventSeq, e.EventType, nullableJSON(e.Data), e.AgentName, string(e.RunStatus))
+		runID, seqs, types, datas, agents, statuses)
 	if err != nil {
 		return err
 	}
