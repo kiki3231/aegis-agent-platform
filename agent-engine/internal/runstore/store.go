@@ -30,10 +30,10 @@ type Run struct {
 
 // Event 持久化运行事件。
 type Event struct {
-	RunID     string
-	EventSeq  int64
-	EventType string
-	Data      []byte
+	RunID        string
+	EventSeq     int64
+	EventType    string
+	Data         []byte
 	AgentName    string
 	RunStatus    runstatus.Status
 	FencingToken int64
