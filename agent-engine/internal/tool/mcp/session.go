@@ -95,8 +95,12 @@ func ConnectStdio(ctx context.Context, cfg StdioConfig) (*Session, error) {
 		return nil, fmt.Errorf("MCP server %q: command 不能为空", cfg.Name)
 	}
 	cmd := exec.Command(cfg.Command, cfg.Args...)
+	// 过滤平台敏感环境变量，避免第三方 stdio MCP 子进程读取核心密钥
+	baseEnv := filterSensitiveEnv(cmd.Environ())
 	if len(cfg.Env) > 0 {
-		cmd.Env = append(cmd.Environ(), cfg.Env...)
+		cmd.Env = append(baseEnv, cfg.Env...)
+	} else {
+		cmd.Env = baseEnv
 	}
 	if cfg.Dir != "" {
 		cmd.Dir = cfg.Dir
@@ -111,6 +115,34 @@ func ConnectStdio(ctx context.Context, cfg StdioConfig) (*Session, error) {
 		return nil, fmt.Errorf("%w: %v", ErrProtocolIncompatible, err)
 	}
 	return newSession(cfg.Name, cs, cfg.HealthTimeout, cfg.DefaultTimeout), nil
+}
+
+func filterSensitiveEnv(env []string) []string {
+	blockedPrefixes := []string{
+		"LLM_API_KEY=",
+		"EMBED_API_KEY=",
+		"JWT_SECRET=",
+		"POSTGRES_DSN=",
+		"POSTGRES_PASSWORD=",
+		"DEV_ADMIN_PASSWORD=",
+		"DEV_DEVELOPER_PASSWORD=",
+		"DEV_VIEWER_PASSWORD=",
+	}
+	out := make([]string, 0, len(env))
+	for _, entry := range env {
+		upper := strings.ToUpper(entry)
+		blocked := false
+		for _, p := range blockedPrefixes {
+			if strings.HasPrefix(upper, p) {
+				blocked = true
+				break
+			}
+		}
+		if !blocked {
+			out = append(out, entry)
+		}
+	}
+	return out
 }
 
 // ConnectTransport 供测试或非 stdio transport（如 InMemory）接入。

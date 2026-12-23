@@ -8,6 +8,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
@@ -100,6 +102,10 @@ public class McpServerService {
         if (!t.equals("stdio") && !t.equals("streamable_http") && !t.equals("sse")) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "transport 仅支持 stdio|streamable_http|sse");
         }
+        // 安全防线：stdio 会在引擎宿主机直接拉起子进程，仅允许 ADMIN 注册，防止 DEVELOPER RCE
+        if ("stdio".equals(t) && !currentUserHasRole("ROLE_ADMIN")) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "stdio MCP Server 会在引擎节点执行进程，仅允许 ADMIN 角色注册");
+        }
         if (req.getEndpoint() == null || req.getEndpoint().isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "endpoint 必填");
         }
@@ -111,6 +117,14 @@ public class McpServerService {
         if (SecretRefs.looksLikePlainSecret(req.getAuthSecretRef())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "禁止将明文密钥写入 authSecretRef");
         }
+    }
+
+    private static boolean currentUserHasRole(String role) {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || auth.getAuthorities() == null) {
+            return false;
+        }
+        return auth.getAuthorities().stream().anyMatch(a -> role.equals(a.getAuthority()));
     }
 
     private String normalizeTransport(String t) {

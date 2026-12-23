@@ -17,6 +17,7 @@ import (
 	"github.com/agent-platform/agent-engine/api/agentpb"
 	agentrt "github.com/agent-platform/agent-engine/internal/agent"
 	"github.com/agent-platform/agent-engine/internal/config"
+	"github.com/agent-platform/agent-engine/internal/controlbus"
 	"github.com/agent-platform/agent-engine/internal/eventq"
 	"github.com/agent-platform/agent-engine/internal/grpctls"
 	"github.com/agent-platform/agent-engine/internal/health"
@@ -67,17 +68,20 @@ func main() {
 		slog.Warn("llm_client", "mode", "mock", "hint", "未配置 LLM_API_KEY，使用 Mock LLM")
 	}
 
-	leaseMgr, err := lease.NewRedisManager(cfg.RedisAddr)
+	// 共享单个调优后的 Redis 连接池（lease / ratelimit / resultStore / toolDedup / controlbus 复用）
+	sharedRedis, err := store.NewSharedRedisClient(cfg.RedisAddr)
 	if err != nil {
-		slog.Error("lease_manager", "err", err, "hint", "Redis 不可用，拒绝无锁执行")
+		slog.Error("redis_pool", "err", err, "hint", "Redis 不可用，拒绝无锁执行")
 		os.Exit(1)
 	}
-	defer leaseMgr.Close()
+	defer sharedRedis.Close()
+
+	leaseMgr := lease.NewRedisManagerFromClient(sharedRedis)
 	ownerID := cfg.EngineOwnerID
 	if ownerID == "" {
 		ownerID = "engine-" + uuid.NewString()[:8]
 	}
-	slog.Info("lease_manager", "mode", "redis", "addr", cfg.RedisAddr, "ttl", cfg.LeaseTTL, "owner", ownerID)
+	slog.Info("lease_manager", "mode", "redis-shared-pool", "addr", cfg.RedisAddr, "ttl", cfg.LeaseTTL, "owner", ownerID)
 
 	var limiter ratelimit.Limiter = ratelimit.NopLimiter{}
 	if cfg.RateLimitEnabled {
@@ -88,28 +92,16 @@ func main() {
 			Model:  cfg.RateLimitModel,
 			Window: cfg.RateLimitWindow,
 		}
-		rl, rlErr := ratelimit.NewRedisLimiter(cfg.RedisAddr, rlCfg)
-		if rlErr != nil {
-			slog.Error("rate_limiter", "err", rlErr, "hint", "限流启用且 Redis 不可用，fail-closed 退出")
-			os.Exit(1)
-		}
-		defer rl.Close()
-		limiter = rl
-		slog.Info("rate_limiter", "mode", "redis",
+		limiter = ratelimit.NewRedisLimiterFromClient(sharedRedis, rlCfg)
+		slog.Info("rate_limiter", "mode", "redis-single-rtt",
 			"global", rlCfg.Global, "user", rlCfg.User, "agent", rlCfg.Agent, "model", rlCfg.Model,
 			"window", rlCfg.Window.String())
 	} else {
 		slog.Warn("rate_limiter", "mode", "disabled")
 	}
 
-	var resultStore planner.ResultStore
-	if rs, err := store.NewRedisResultStore(cfg.RedisAddr); err == nil {
-		resultStore = rs
-		slog.Info("result_store", "mode", "redis", "addr", cfg.RedisAddr)
-	} else {
-		resultStore = planner.NewMemoryResultStore()
-		slog.Warn("result_store", "mode", "memory", "redis_err", err)
-	}
+	resultStore := store.NewRedisResultStoreFromClient(sharedRedis)
+	slog.Info("result_store", "mode", "redis-shared-pool", "addr", cfg.RedisAddr)
 
 	registry := tool.NewRegistry()
 	builtinHandlers := map[string]tool.Handler{
@@ -155,10 +147,12 @@ func main() {
 	var runs runstore.Store = runstore.NewMemoryStore()
 	var invStore toolinv.Store = toolinv.NewMemoryStore()
 	var ragStore rag.Store = rag.NewMemoryStore()
+	var pgChecker health.Checker
 	if cfg.PostgresDSN != "" {
 		pgCtx, pgCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		if pg, err := runstore.NewPostgresStore(pgCtx, cfg.PostgresDSN); err == nil {
 			runs = pg
+			pgChecker = pg.Pool()
 			invStore = toolinv.NewPostgresStoreFromPool(pg.Pool())
 			ragStore = rag.NewPostgresStore(pg.Pool())
 			slog.Info("run_store", "mode", "postgres")
@@ -188,15 +182,10 @@ func main() {
 		os.Exit(1)
 	}
 
-	var toolDedup toolinv.Deduper
-	if d, err := toolinv.NewRedisDeduperAddr(cfg.RedisAddr); err == nil {
-		toolDedup = d
-		defer d.Close()
-		slog.Info("tool_dedup", "mode", "redis", "addr", cfg.RedisAddr)
-	} else {
-		slog.Warn("tool_dedup", "mode", "unavailable", "err", err,
-			"hint", "副作用工具将 fail-closed；只读工具仍可审计")
-	}
+	toolDedup := toolinv.NewRedisDeduper(sharedRedis)
+	slog.Info("tool_dedup", "mode", "redis-shared-pool", "addr", cfg.RedisAddr)
+
+	ctrlBus := controlbus.NewRedisBus(sharedRedis)
 
 	executor := tool.NewExecutor(tool.LogAuditor{}, cfg.ToolTimeout)
 	executor.SetTracker(toolinv.NewTracker(invStore, toolDedup))
@@ -214,6 +203,9 @@ func main() {
 	sessions := agentrt.NewSessionManager()
 
 	gate := health.NewGate(leaseMgr)
+	if pgChecker != nil {
+		gate.AddChecker("postgres", pgChecker)
+	}
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", promhttp.Handler())
 	gate.Register(mux)
@@ -227,6 +219,15 @@ func main() {
 
 	scanCtx, scanCancel := context.WithCancel(context.Background())
 	defer scanCancel()
+	go ctrlBus.Subscribe(scanCtx, func(sid string) {
+		sessions.Cancel(sid)
+	}, func(m controlbus.ConfirmMsg) {
+		confirmHub.Resolve(m.SessionID, m.CallID, planner.ConfirmDecision{
+			Approved: m.Approved,
+			Reason:   m.Reason,
+		})
+	})
+	slog.Info("control_bus", "mode", "redis-pubsub", "channels", "aegis:ctrl:cancel,aegis:ctrl:confirm")
 	go (&recovery.Scanner{
 		Runs: runs, Leases: leaseMgr, OwnerID: ownerID,
 		StaleAge: cfg.LeaseTTL, Interval: 10 * time.Second, LeaseTTL: cfg.LeaseTTL,
@@ -268,6 +269,7 @@ func main() {
 		LeaseTTL:    cfg.LeaseTTL,
 		QueueSize:   cfg.EventQueueSize,
 		QueuePolicy: eventq.Policy(cfg.EventQueuePolicy),
+		ControlBus:  ctrlBus,
 	}))
 
 	go func() {

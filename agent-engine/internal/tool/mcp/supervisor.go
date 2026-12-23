@@ -150,23 +150,33 @@ func (m *Manager) reconnectStdio(ctx context.Context, name string, cfg StdioConf
 	_ = newSess.Close()
 
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	cur, ok := m.sessions[name]
 	if !ok {
+		m.mu.Unlock()
 		if cs != nil {
 			_ = cs.Close()
 		}
 		return fmt.Errorf("MCP server %q 已卸载", name)
 	}
 	cur.session.swapClient(cs)
-	for _, tname := range cur.toolNames {
-		m.registry.Unregister(tname)
-	}
-	names, err := m.registerToolsLocked(ctx, cur.session)
+	sess := cur.session
+	m.mu.Unlock()
+
+	defs, err := m.fetchToolDefs(ctx, sess)
 	if err != nil {
 		return err
 	}
-	cur.toolNames = names
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cur, ok = m.sessions[name]
+	if !ok {
+		return fmt.Errorf("MCP server %q 已卸载", name)
+	}
+	for _, tname := range cur.toolNames {
+		m.registry.Unregister(tname)
+	}
+	cur.toolNames = m.installToolDefsLocked(defs)
 	cur.failures = 0
 	cur.state = StateHealthy
 	cur.session.SetCircuitOpen(false)

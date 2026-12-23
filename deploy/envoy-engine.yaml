@@ -1,4 +1,5 @@
 # gRPC round-robin 负载均衡：engine-a + engine-b
+# 已启用主动 HTTP /readyz 健康检查（:9091）与被动 outlier_detection 熔断摘除
 static_resources:
   listeners:
     - name: engine_listener
@@ -38,6 +39,18 @@ static_resources:
           "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
           explicit_http_config:
             http2_protocol_options: {}
+      health_checks:
+        - timeout: 2s
+          interval: 5s
+          unhealthy_threshold: 2
+          healthy_threshold: 1
+          http_health_check:
+            path: "/readyz"
+      outlier_detection:
+        consecutive_5xx: 3
+        interval: 5s
+        base_ejection_time: 15s
+        max_ejection_percent: 50
       load_assignment:
         cluster_name: engine_cluster
         endpoints:
@@ -45,9 +58,13 @@ static_resources:
               - endpoint:
                   address:
                     socket_address: { address: engine-a, port_value: 50051 }
+                  health_check_config:
+                    port_value: 9091
               - endpoint:
                   address:
                     socket_address: { address: engine-b, port_value: 50051 }
+                  health_check_config:
+                    port_value: 9091
 admin:
   address:
     socket_address: { address: 0.0.0.0, port_value: 9901 }

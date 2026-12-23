@@ -6,7 +6,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 )
@@ -56,7 +58,19 @@ func (t *Tracker) Begin(ctx context.Context, p BeginParams) (*BeginResult, error
 		ToolName: p.ToolName, CallID: p.CallID, Arguments: p.Arguments,
 	})
 
-	// 副作用工具：Redis 去重 fail-closed
+	// 副作用工具：Redis 去重 fail-closed；若随后 PG 存储失败（非 ErrInFlight / ErrUnknownNoRetry），释放 RUNNING 槽避免卡死 10 分钟
+	dedupAcquired := false
+	releaseDedupOnErr := func(err error) {
+		if !dedupAcquired || t.dedup == nil {
+			return
+		}
+		if err == ErrInFlight || err == ErrUnknownNoRetry {
+			return
+		}
+		if ferr := t.dedup.Finish(ctx, key, Failed, "", time.Minute); ferr != nil {
+			slog.Warn("toolinv_dedup_release_failed", "key", key, "err", ferr)
+		}
+	}
 	if p.SideEffect {
 		if t.dedup == nil {
 			return nil, ErrDedupUnavailable
@@ -72,11 +86,17 @@ func (t *Tracker) Begin(ctx context.Context, p BeginParams) (*BeginResult, error
 				CachedOutput:   cached.Body,
 			}, nil
 		}
+		dedupAcquired = true
 	}
 
 	if existing, err := t.store.GetByIdempotencyKey(ctx, key); err == nil {
-		return t.resumeExisting(ctx, key, existing)
+		res, rerr := t.resumeExisting(ctx, key, existing)
+		if rerr != nil {
+			releaseDedupOnErr(rerr)
+		}
+		return res, rerr
 	} else if err != ErrNotFound {
+		releaseDedupOnErr(err)
 		return nil, err
 	}
 
@@ -89,13 +109,19 @@ func (t *Tracker) Begin(ctx context.Context, p BeginParams) (*BeginResult, error
 		Arguments:      p.Arguments,
 	})
 	if err != nil {
+		releaseDedupOnErr(err)
 		return nil, err
 	}
 	if !created {
-		return t.resumeExisting(ctx, key, inv)
+		res, rerr := t.resumeExisting(ctx, key, inv)
+		if rerr != nil {
+			releaseDedupOnErr(rerr)
+		}
+		return res, rerr
 	}
 
 	if err := t.store.UpdateStatus(ctx, inv.ID, Prepared, Running, "", "", ""); err != nil {
+		releaseDedupOnErr(err)
 		return nil, err
 	}
 	inv.Status = Running
@@ -167,14 +193,21 @@ func (t *Tracker) Complete(ctx context.Context, inv *Invocation, to Status, outp
 		if to == Failed {
 			ttl = 5 * time.Minute
 		}
-		_ = t.dedup.Finish(ctx, inv.IdempotencyKey, to, body, ttl)
+		if ferr := t.dedup.Finish(ctx, inv.IdempotencyKey, to, body, ttl); ferr != nil {
+			slog.Warn("toolinv_dedup_finish_failed", "key", inv.IdempotencyKey, "status", to, "err", ferr)
+		}
 	}
 	return nil
 }
 
+// truncate 按 UTF-8 rune 边界截断至最多 n 字节，避免切坏多字节字符（如中文）。
 func truncate(s string, n int) string {
 	if n <= 0 || len(s) <= n {
 		return s
 	}
-	return s[:n]
+	cut := n
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }

@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS agent_runs (
     user_message         TEXT NOT NULL DEFAULT '',
     trace_id             VARCHAR(64) NOT NULL DEFAULT '',
     last_event_seq       BIGINT NOT NULL DEFAULT 0,
+    fencing_token        BIGINT NOT NULL DEFAULT 0,
     error_code           VARCHAR(64) NOT NULL DEFAULT '',
     error_message        TEXT NOT NULL DEFAULT '',
     created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),

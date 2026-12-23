@@ -55,7 +55,7 @@
 **不适合：**
 
 - 只想快速搭一个聊天机器人 Demo —— 用 Dify / FastGPT 快得多，本项目要起 Postgres、Redis、etcd、Kafka 和两个语言栈。
-- 需要可视化拖拽编排画布 —— 本项目只有一个调试页（`debug.html`），没有编排 UI。
+- 需要可视化拖拽编排画布 —— 本项目提供简洁的 React 控制台（`agent-console/`，构建后由 `agent-admin` 在 `http://localhost:8080/` 直接托管），但不做节点连线编排画布。
 - 需要托管云的 SLA / RTO / RPO 承诺 —— 所有可靠性数字都是本机 Compose 环境记录，见[安全说明](#安全说明)。
 - 需要 PDF / Word 解析、exactly-once 语义、嵌套 Supervisor —— 明确不做，见[能力边界](#能力边界)。
 
@@ -114,9 +114,7 @@
 - Envoy TLS 终结与证书轮换；生产 IdP（当前为开发换票）
 - exactly-once；嵌套 Supervisor
 - 托管云 RTO / RPO；多小时 soak「无泄漏」
-- 入口压测与 kill-owner 计时是**本机 Compose 记录**，不得写成生产 SLA：  
-  [`docs/loadtest/results-20260813.md`](docs/loadtest/results-20260813.md)（HTTP 入口首次 OVERLOADED @ 并发 100）、  
-  [`docs/drills/records/kill-owner-rto-20260813-225823.md`](docs/drills/records/kill-owner-rto-20260813-225823.md)（墙钟 4.809s，不含活 lease TTL 等待）
+- 可靠性与容量验证请以 `scripts/drills/` 实测记录与 `docs/loadtest/` 说明为准，勿写成生产 SLA。
 
 硬约束（与 [ADR](docs/adr/README.md) 一致）：自研 ReAct；事件 **at-least-once**；Redis **fail-closed**；工具结果 `UNKNOWN` 需人工对账。
 
@@ -148,6 +146,7 @@ agent-admin :8080          Kafka doc.ingest
 
 ```text
 .
+├── agent-console/  # React + TypeScript + Vite：控制台前端（构建输出至 agent-admin static）
 ├── agent-engine/   # Go：执行引擎、MCP、RAG 检索、压测命令
 ├── agent-admin/    # Java：管理面、JWT、SSE 网关
 ├── agent-ingest/   # Go：知识库异步入库（Compose 服务 ingest）
@@ -227,7 +226,7 @@ mvn spring-boot:run
 | 本机 Engine gRPC | `localhost:50051` |
 | Engine metrics / health | `http://localhost:9091/metrics`、`/readyz` |
 | Admin HTTP | `http://localhost:8080` |
-| 调试页 | `http://localhost:8080/debug.html` |
+| 控制台页面 | `http://localhost:8080/`（兼容 `/debug.html` 重定向） |
 | Actuator | `http://localhost:8080/actuator/health` |
 
 若要用 Compose 内双 Engine，不要再起本机 `go run`，并把 `.env` 中 `AGENT_ENGINE_GRPC_TARGET` 设为 `localhost:50050`。
@@ -260,7 +259,17 @@ Invoke-RestMethod -Uri "http://localhost:8080/api/v1/agents/$($agent.id)/publish
   -Body '{"version":1}'
 ```
 
-打开 [`http://localhost:8080/debug.html`](http://localhost:8080/debug.html)，Agent ID 填返回的 `$agent.id`（空库一般为 `1`），发送「帮我算 (2+3)*4」。调试页会按页上用户自动换票。
+打开 [`http://localhost:8080/`](http://localhost:8080/)，登录 `admin / admin` 后可在「快速引导」一键创建演示 Agent，或在「对话调试」发送「帮我算 (2+3)*4」观察完整的 ReAct 事件流。
+
+前端热更新开发：
+
+```powershell
+Set-Location agent-console
+npm install
+npm run dev   # http://localhost:5173（已代理 /api 与 /actuator 至 :8080）
+```
+
+构建生产静态资源（输出至 `agent-admin/src/main/resources/static/`）：`make console` 或 `npm run build`。
 
 更多演示：
 
@@ -336,15 +345,15 @@ docker compose -f deploy/docker-compose.yml config --quiet
 | [时序](docs/architecture/sequences.md) | Chat / lease / 恢复 / 委派 |
 | [故障模型](docs/architecture/fault-model.md) | 与演练清单对照 |
 | [ADR](docs/adr/README.md) | 已采纳的架构决策 |
-| [阶段 baseline](docs/reports/) | 每阶段交付与验证命令 |
-| [演练记录](docs/drills/) | failover、备份恢复、kill-owner、Kind 滚动 |
-| [压测](docs/loadtest/) | 入口容量与原始 JSON |
+| [演练清单](docs/drills/fault-drill-checklist.md) | 配合 `scripts/drills/*.ps1` 执行 |
+| [压测指南](docs/loadtest/README.md) | 入口容量与压测方法 |
+| [备份恢复 Runbook](docs/runbooks/postgres-backup-restore.md) | pg_dump / restore 流程 |
 | [Kind 清单](deploy/k8s/README.md) | 本地可复现，非云生产 SLA |
 | [CONTRIBUTING](CONTRIBUTING.md) | 分支、提交、合并门槛 |
 
 ## 实施阶段
 
-顺序以各 [`docs/reports/stage-*-baseline.md`](docs/reports/) 为准（规划稿里「MCP=阶段 6」已过时）：
+核心能力均已落地（历史阶段草稿与过程性 AI 报告已清理，以当前源码、ADR 与演练脚本为准）：
 
 | 阶段 | 主题 | 状态 |
 | --- | --- | --- |
@@ -358,7 +367,7 @@ docker compose -f deploy/docker-compose.yml config --quiet
 | 7 | Supervisor-Worker | 完成 |
 | 8 | 契约、演练、压测、Kind、备份恢复 | 完成 |
 
-阶段 8 之后的加固笔记（非新阶段 baseline）：[R0 可信度](docs/reports/r0-credibility-fix-notes.md)、[R1 产品链路](docs/reports/r1-product-loop-notes.md)。
+> 安全加固说明：已补充 PostgreSQL 存储层 `fencing_token` 校验（迁移 `006_fencing_token.sql`）、续租失败自动取消执行上下文、MCP `stdio` 仅限 `ADMIN` 注册与环境变量脱敏、MCP Streamable HTTP 默认接入 SSRF 防护、Supervisor 与 Worker 检查点隔离、gRPC/SSE 断连级联取消。
 
 ## 协作规范
 

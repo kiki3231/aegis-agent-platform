@@ -106,18 +106,20 @@ func (s *Scanner) scanOnce(ctx context.Context, wg *sync.WaitGroup) {
 			defer s.inFlight.Delete(runCopy.ID)
 			defer func() { _ = s.Leases.Release(context.Background(), handle) }()
 
+			execCtx, execCancel := context.WithCancel(ctx)
+			defer execCancel()
 			renewCtx, renewCancel := context.WithCancel(ctx)
 			defer renewCancel()
-			go s.renewLoop(renewCtx, handle)
+			go s.renewLoop(renewCtx, handle, execCancel)
 
-			if err := s.Resumer.Resume(ctx, &runCopy, handle); err != nil {
+			if err := s.Resumer.Resume(execCtx, &runCopy, handle); err != nil {
 				slog.Warn("recovery_resume_err", "run_id", runCopy.ID, "err", err)
 			}
 		}()
 	}
 }
 
-func (s *Scanner) renewLoop(ctx context.Context, h lease.Handle) {
+func (s *Scanner) renewLoop(ctx context.Context, h lease.Handle, onLost context.CancelFunc) {
 	interval := h.TTL / 3
 	if interval < time.Second {
 		interval = time.Second
@@ -130,7 +132,10 @@ func (s *Scanner) renewLoop(ctx context.Context, h lease.Handle) {
 			return
 		case <-ticker.C:
 			if err := s.Leases.Renew(ctx, h); err != nil {
-				slog.Warn("recovery_lease_renew_failed", "run_id", h.RunID, "err", err)
+				slog.Warn("recovery_lease_renew_failed_cancelling", "run_id", h.RunID, "err", err)
+				if onLost != nil {
+					onLost()
+				}
 				return
 			}
 		}

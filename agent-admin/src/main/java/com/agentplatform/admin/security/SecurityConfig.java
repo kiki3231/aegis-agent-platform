@@ -30,7 +30,7 @@ public class SecurityConfig {
                 .cors(Customizer.withDefaults())
                 .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers("/", "/debug.html", "/favicon.ico", "/static/**").permitAll()
+                        .requestMatchers("/", "/index.html", "/debug.html", "/favicon.ico", "/favicon.svg", "/assets/**", "/static/**").permitAll()
                         .requestMatchers("/actuator/health", "/actuator/info", "/actuator/prometheus").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/token").permitAll()
                         // VIEWER：只读；DEVELOPER：变更；ADMIN：发布（方法级再收紧）

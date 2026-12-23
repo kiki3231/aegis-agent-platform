@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/agent-platform/agent-engine/internal/tool/httpsafe"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -25,6 +26,11 @@ type HTTPConfig struct {
 	DefaultTimeout       time.Duration
 }
 
+// defaultHTTPClientFunc 默认使用 SSRF / DNS Rebinding 防护客户端（测试可在 t.Cleanup 中覆盖以访问 httptest）。
+var defaultHTTPClientFunc = func(timeout time.Duration) *http.Client {
+	return httpsafe.SafeHTTPClient(timeout)
+}
+
 // ConnectHTTP 使用官方 SDK StreamableClientTransport 连接远程 MCP Server。
 func ConnectHTTP(ctx context.Context, cfg HTTPConfig) (*Session, error) {
 	if err := validateSegment("server", cfg.Name); err != nil {
@@ -33,9 +39,14 @@ func ConnectHTTP(ctx context.Context, cfg HTTPConfig) (*Session, error) {
 	if strings.TrimSpace(cfg.Endpoint) == "" {
 		return nil, fmt.Errorf("MCP server %q: endpoint 不能为空", cfg.Name)
 	}
+	httpClient := cfg.HTTPClient
+	if httpClient == nil {
+		// 默认启用 SSRF / DNS Rebinding 防护客户端
+		httpClient = defaultHTTPClientFunc(cfg.DefaultTimeout)
+	}
 	transport := &mcpsdk.StreamableClientTransport{
 		Endpoint:             cfg.Endpoint,
-		HTTPClient:           cfg.HTTPClient,
+		HTTPClient:           httpClient,
 		DisableStandaloneSSE: cfg.DisableStandaloneSSE,
 	}
 	if cfg.MaxRetries != nil {

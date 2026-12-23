@@ -29,6 +29,14 @@ func (f *failAppendStore) AppendEvent(ctx context.Context, e runstore.Event) err
 	return f.Store.AppendEvent(ctx, e)
 }
 
+func (f *failAppendStore) AppendEventsBatch(ctx context.Context, events []runstore.Event) error {
+	f.appends += len(events)
+	if f.appends > f.failAfter {
+		return errors.New("injected append failure")
+	}
+	return f.Store.AppendEventsBatch(ctx, events)
+}
+
 func TestChatEventPersistFailedDoesNotSendAndEndsWithERROR(t *testing.T) {
 	mem := runstore.NewMemoryStore()
 	failing := &failAppendStore{Store: mem, failAfter: 0}

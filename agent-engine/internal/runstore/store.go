@@ -21,6 +21,7 @@ type Run struct {
 	UserMessage        string
 	TraceID            string
 	LastEventSeq       int64
+	FencingToken       int64
 	ErrorCode          string
 	ErrorMessage       string
 	CreatedAt          time.Time
@@ -33,9 +34,10 @@ type Event struct {
 	EventSeq  int64
 	EventType string
 	Data      []byte
-	AgentName string
-	RunStatus runstatus.Status
-	CreatedAt time.Time
+	AgentName    string
+	RunStatus    runstatus.Status
+	FencingToken int64
+	CreatedAt    time.Time
 }
 
 // CheckpointKind 安全检查点类型（LLM/工具前后）。
@@ -77,6 +79,8 @@ type Store interface {
 	GetByID(ctx context.Context, runID string) (*Run, error)
 	UpdateStatus(ctx context.Context, runID string, from, to runstatus.Status, errCode, errMsg string) error
 	AppendEvent(ctx context.Context, e Event) error
+	// AppendEventsBatch 在单事务与单次 fencing 检查内批量追加同一 run 的事件。
+	AppendEventsBatch(ctx context.Context, events []Event) error
 	ListEventsAfter(ctx context.Context, runID string, afterSeq int64) ([]Event, error)
 	// SaveCheckpoint 追加安全检查点（checkpoint_seq 单调递增）。
 	SaveCheckpoint(ctx context.Context, runID, kind string, payload []byte) (Checkpoint, error)

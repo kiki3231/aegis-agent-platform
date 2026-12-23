@@ -83,10 +83,30 @@ func (r *Resumer) Resume(ctx context.Context, run *runstore.Run, leaseHandle lea
 		return err
 	})
 
-	emitter := planner.EmitterFunc(func(c context.Context, e planner.Event) error {
+	// 批量落库缓冲：恢复路径无实时客户端，将连续 TOKEN 合并为单事务批量写入，降低 PG 写放大
+	var pendingMu struct {
+		events []runstore.Event
+	}
+	flushPending := func(c context.Context) error {
+		if len(pendingMu.events) == 0 {
+			return nil
+		}
 		if err := r.Leases.Assert(c, leaseHandle); err != nil {
 			return err
 		}
+		if err := r.Runs.AppendEventsBatch(c, pendingMu.events); err != nil {
+			if errors.Is(err, runstore.ErrFenced) {
+				return lease.ErrFenced
+			}
+			metrics.EventPersistFailed.Inc()
+			slog.Error("recovery_event_persist_failed", "run_id", run.ID, "batch_size", len(pendingMu.events), "err", err)
+			return err
+		}
+		pendingMu.events = pendingMu.events[:0]
+		return nil
+	}
+
+	emitter := planner.EmitterFunc(func(c context.Context, e planner.Event) error {
 		n := seq.Add(1)
 		rs := runstatus.Running
 		switch e.Type {
@@ -97,17 +117,17 @@ func (r *Resumer) Resume(ctx context.Context, run *runstore.Run, leaseHandle lea
 		case planner.EventConfirmRequest:
 			rs = runstatus.WaitingConfirm
 		}
-		if err := r.Runs.AppendEvent(c, runstore.Event{
-			RunID:     run.ID,
-			EventSeq:  n,
-			EventType: string(e.Type),
-			Data:      e.Data,
-			AgentName: e.AgentName,
-			RunStatus: rs,
-		}); err != nil {
-			metrics.EventPersistFailed.Inc()
-			slog.Error("recovery_event_persist_failed", "run_id", run.ID, "seq", n, "err", err)
-			return err
+		pendingMu.events = append(pendingMu.events, runstore.Event{
+			RunID:        run.ID,
+			EventSeq:     n,
+			EventType:    string(e.Type),
+			Data:         e.Data,
+			AgentName:    e.AgentName,
+			RunStatus:    rs,
+			FencingToken: leaseHandle.Token,
+		})
+		if e.Type != planner.EventToken || len(pendingMu.events) >= 32 {
+			return flushPending(c)
 		}
 		return nil
 	})

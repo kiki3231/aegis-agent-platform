@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/agent-platform/agent-engine/internal/tool"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -26,6 +27,10 @@ func TestApplySpecHTTPActiveInactive(t *testing.T) {
 	handler := mcpsdk.NewStreamableHTTPHandler(func(*http.Request) *mcpsdk.Server { return srv }, &mcpsdk.StreamableHTTPOptions{JSONResponse: true})
 	httpSrv := httptest.NewServer(handler)
 	defer httpSrv.Close()
+
+	origClientFn := defaultHTTPClientFunc
+	defaultHTTPClientFunc = func(time.Duration) *http.Client { return httpSrv.Client() }
+	t.Cleanup(func() { defaultHTTPClientFunc = origClientFn })
 
 	ctx := context.Background()
 	reg := tool.NewRegistry()

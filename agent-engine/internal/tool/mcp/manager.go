@@ -68,17 +68,28 @@ func (m *Manager) AttachSession(ctx context.Context, sess *Session) error {
 }
 
 func (m *Manager) attachSession(ctx context.Context, sess *Session, stdioCfg *StdioConfig, transport string) error {
+	// 先在锁外完成远端 ListTools RPC，避免慢 MCP Server 阻塞全局 Manager 锁
+	m.mu.Lock()
+	if _, exists := m.sessions[sess.Name()]; exists {
+		m.mu.Unlock()
+		metrics.MCPAttachTotal.WithLabelValues(transport, "error").Inc()
+		return fmt.Errorf("MCP server %q 已接入", sess.Name())
+	}
+	m.mu.Unlock()
+
+	defs, err := m.fetchToolDefs(ctx, sess)
+	if err != nil {
+		metrics.MCPAttachTotal.WithLabelValues(transport, "error").Inc()
+		return err
+	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, exists := m.sessions[sess.Name()]; exists {
 		metrics.MCPAttachTotal.WithLabelValues(transport, "error").Inc()
 		return fmt.Errorf("MCP server %q 已接入", sess.Name())
 	}
-	names, err := m.registerToolsLocked(ctx, sess)
-	if err != nil {
-		metrics.MCPAttachTotal.WithLabelValues(transport, "error").Inc()
-		return err
-	}
+	names := m.installToolDefsLocked(defs)
 	ms := &managedServer{
 		session:   sess,
 		toolNames: names,
@@ -110,7 +121,9 @@ func (m *Manager) Detach(server string) error {
 	m.mu.Unlock()
 
 	m.stopSuperviseAndWait(ms)
+	m.mu.Lock()
 	ms.state = StateDetached
+	m.mu.Unlock()
 	metrics.MCPDetachTotal.Inc()
 	return ms.session.Close()
 }
@@ -132,23 +145,32 @@ func (m *Manager) Health(ctx context.Context, server string) error {
 	return nil
 }
 
-// Refresh 重新 ListTools 并同步 Registry（上线新工具 / 下线消失工具，无需重启 Engine）。
+// Refresh 重新 ListTools 并同步 Registry（远端 RPC 在锁外执行，避免阻塞其他 Server 管理）。
 func (m *Manager) Refresh(ctx context.Context, server string) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	ms, ok := m.sessions[server]
 	if !ok {
+		m.mu.Unlock()
 		return fmt.Errorf("MCP server %q 未接入", server)
 	}
-	for _, name := range ms.toolNames {
-		m.registry.Unregister(name)
-	}
-	names, err := m.registerToolsLocked(ctx, ms.session)
+	sess := ms.session
+	m.mu.Unlock()
+
+	defs, err := m.fetchToolDefs(ctx, sess)
 	if err != nil {
-		ms.toolNames = nil
 		return err
 	}
-	ms.toolNames = names
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cur, ok := m.sessions[server]
+	if !ok || cur != ms {
+		return fmt.Errorf("MCP server %q 已变更或卸载", server)
+	}
+	for _, name := range cur.toolNames {
+		m.registry.Unregister(name)
+	}
+	cur.toolNames = m.installToolDefsLocked(defs)
 	return nil
 }
 
@@ -192,12 +214,12 @@ func (m *Manager) refreshServerGaugesLocked() {
 	}
 }
 
-func (m *Manager) registerToolsLocked(ctx context.Context, sess *Session) ([]string, error) {
+func (m *Manager) fetchToolDefs(ctx context.Context, sess *Session) ([]*tool.Tool, error) {
 	tools, err := sess.ListTools(ctx)
 	if err != nil {
 		return nil, err
 	}
-	var names []string
+	out := make([]*tool.Tool, 0, len(tools))
 	for _, t := range tools {
 		if t == nil || t.Name == "" {
 			continue
@@ -207,12 +229,26 @@ func (m *Manager) registerToolsLocked(ctx context.Context, sess *Session) ([]str
 			return nil, err
 		}
 		def := definitionFromMCP(sess.Name(), qualified, t, sess.callTimeout)
-		remote := t.Name
-		handler := makeHandler(sess, remote)
-		m.registry.Register(&tool.Tool{Def: def, Handler: handler})
-		names = append(names, qualified)
+		out = append(out, &tool.Tool{Def: def, Handler: makeHandler(sess, t.Name)})
 	}
-	return names, nil
+	return out, nil
+}
+
+func (m *Manager) installToolDefsLocked(defs []*tool.Tool) []string {
+	names := make([]string, 0, len(defs))
+	for _, tl := range defs {
+		m.registry.Register(tl)
+		names = append(names, tl.Def.Name)
+	}
+	return names
+}
+
+func (m *Manager) registerToolsLocked(ctx context.Context, sess *Session) ([]string, error) {
+	defs, err := m.fetchToolDefs(ctx, sess)
+	if err != nil {
+		return nil, err
+	}
+	return m.installToolDefsLocked(defs), nil
 }
 
 func definitionFromMCP(server, qualified string, t *mcpsdk.Tool, callTimeout time.Duration) tool.Definition {

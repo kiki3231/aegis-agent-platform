@@ -8,7 +8,7 @@ PROTOC ?= protoc
 # CI 注入绝对路径；本地需指向 protoc-gen-grpc-java 可执行文件
 PROTOC_GEN_GRPC_JAVA ?=
 
-.PHONY: engine admin ingest proto proto-go proto-java
+.PHONY: engine admin ingest console proto proto-go proto-java
 engine:
 	cd agent-engine && go run ./cmd
 
@@ -17,6 +17,9 @@ admin:
 
 ingest:
 	cd agent-ingest && go run ./cmd
+
+console:
+	cd agent-console && npm run build
 
 proto: proto-go proto-java
 
@@ -59,6 +62,7 @@ test-integration:
 	cd agent-engine && go test -tags=integration ./internal/runstore/ -count=1 -v
 
 verify:
+	cd agent-console && npm run build
 	cd agent-engine && gofmt -l . && go vet ./... && go test ./...
 	cd agent-ingest && gofmt -l . && go vet ./... && go test ./...
 	cd agent-admin && mvn --batch-mode --no-transfer-progress verify

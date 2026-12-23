@@ -10,7 +10,9 @@ import (
 
 const keyPrefix = "rl:"
 
-// RedisLimiter 固定窗口计数；Ping/脚本失败 → fail-closed（ErrUnavailable）。
+// RedisLimiter 四级原子固定窗口限流：单次 Lua 脚本完成全部维度检查与递增（1 RTT）。
+// 先检查所有维度是否超限，全部通过才递增，避免被拒绝请求污染其他维度配额；
+// Redis 不可用时 fail-closed（ErrUnavailable）。
 type RedisLimiter struct {
 	client *redis.Client
 	cfg    Config
@@ -44,47 +46,61 @@ func (r *RedisLimiter) Close() error {
 	return r.client.Close()
 }
 
-var allowScript = redis.NewScript(`
-local n = redis.call('INCR', KEYS[1])
-if n == 1 then
-  redis.call('PEXPIRE', KEYS[1], tonumber(ARGV[2]))
+// multiAllowScript 在单次 Redis RTT 内原子校验所有启用的限流维度：
+// KEYS[1..N]: 限流键；ARGV[1]: windowMs；ARGV[2..N+1]: 各维度上限；ARGV[N+2..2N+1]: 维度名。
+// 返回 "ok" 或被拒绝的维度名。
+var multiAllowScript = redis.NewScript(`
+local n = #KEYS
+local windowMs = tonumber(ARGV[1])
+for i = 1, n do
+  local limit = tonumber(ARGV[1 + i])
+  local cur = tonumber(redis.call('GET', KEYS[i]) or '0')
+  if cur >= limit then
+    return ARGV[1 + n + i]
+  end
 end
-if n > tonumber(ARGV[1]) then
-  return 0
+for i = 1, n do
+  local v = redis.call('INCR', KEYS[i])
+  if v == 1 then
+    redis.call('PEXPIRE', KEYS[i], windowMs)
+  end
 end
-return 1
+return 'ok'
 `)
 
 func (r *RedisLimiter) Allow(ctx context.Context, key Key) error {
-	if err := r.client.Ping(ctx).Err(); err != nil {
-		return fmt.Errorf("%w: %v", ErrUnavailable, err)
-	}
-	windowMs := int(r.cfg.Window / time.Millisecond)
+	windowMs := int64(r.cfg.Window / time.Millisecond)
 	if windowMs < 1 {
 		windowMs = 60000
 	}
-	checks := []struct {
-		dim   Dimension
-		id    string
-		limit int
-	}{
-		{DimGlobal, "all", r.cfg.Global},
-		{DimUser, nonempty(key.User), r.cfg.User},
-		{DimAgent, nonempty(key.Agent), r.cfg.Agent},
-		{DimModel, nonempty(key.Model), r.cfg.Model},
+	var keys []string
+	limits := make([]any, 0, 9)
+	dims := make([]any, 0, 4)
+	limits = append(limits, windowMs)
+
+	add := func(dim Dimension, id string, limit int) {
+		if limit <= 0 {
+			return
+		}
+		keys = append(keys, keyPrefix+string(dim)+":"+nonempty(id))
+		limits = append(limits, limit)
+		dims = append(dims, string(dim))
 	}
-	for _, c := range checks {
-		if c.limit <= 0 {
-			continue
-		}
-		rk := fmt.Sprintf("%s%s:%s", keyPrefix, c.dim, c.id)
-		ok, err := allowScript.Run(ctx, r.client, []string{rk}, c.limit, windowMs).Int()
-		if err != nil {
-			return fmt.Errorf("%w: %v", ErrUnavailable, err)
-		}
-		if ok == 0 {
-			return fmt.Errorf("%w: %s", ErrLimited, c.dim)
-		}
+	add(DimGlobal, "all", r.cfg.Global)
+	add(DimUser, key.User, r.cfg.User)
+	add(DimAgent, key.Agent, r.cfg.Agent)
+	add(DimModel, key.Model, r.cfg.Model)
+
+	if len(keys) == 0 {
+		return nil
+	}
+	args := append(limits, dims...)
+	res, err := multiAllowScript.Run(ctx, r.client, keys, args...).Text()
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	if res != "ok" {
+		return fmt.Errorf("%w: %s", ErrLimited, res)
 	}
 	return nil
 }
