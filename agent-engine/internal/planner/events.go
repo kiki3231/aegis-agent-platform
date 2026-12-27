@@ -3,7 +3,6 @@ package planner
 import (
 	"context"
 	"encoding/json"
-	"sync"
 	"time"
 )
 
@@ -63,65 +62,4 @@ func emitRaw(ctx context.Context, em Emitter, sessionID string, t EventType, age
 		TimestampMs: time.Now().UnixMilli(),
 		AgentName:   agentName,
 	})
-}
-
-// ---- 危险工具人工确认中枢 ----
-
-// ConfirmHub 管理 confirm_request 的等待/应答。
-// ReAct 循环在需要确认时注册等待通道，gRPC ConfirmToolCall 送达用户决定。
-type ConfirmHub struct {
-	mu      sync.Mutex
-	pending map[string]chan ConfirmDecision // key: sessionID + "/" + callID
-}
-
-type ConfirmDecision struct {
-	Approved bool
-	Reason   string
-}
-
-func NewConfirmHub() *ConfirmHub {
-	return &ConfirmHub{pending: make(map[string]chan ConfirmDecision)}
-}
-
-// Wait 阻塞等待用户确认（带超时）。超时视为拒绝。
-func (h *ConfirmHub) Wait(ctx context.Context, sessionID, callID string, timeout time.Duration) ConfirmDecision {
-	key := sessionID + "/" + callID
-	ch := make(chan ConfirmDecision, 1)
-
-	h.mu.Lock()
-	h.pending[key] = ch
-	h.mu.Unlock()
-
-	defer func() {
-		h.mu.Lock()
-		delete(h.pending, key)
-		h.mu.Unlock()
-	}()
-
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	select {
-	case d := <-ch:
-		return d
-	case <-timer.C:
-		return ConfirmDecision{Approved: false, Reason: "确认等待超时，已自动拒绝"}
-	case <-ctx.Done():
-		return ConfirmDecision{Approved: false, Reason: "会话已取消"}
-	}
-}
-
-// Resolve 用户应答送达。返回 false 表示没有等待中的确认（可能已超时）。
-func (h *ConfirmHub) Resolve(sessionID, callID string, d ConfirmDecision) bool {
-	h.mu.Lock()
-	ch, ok := h.pending[sessionID+"/"+callID]
-	h.mu.Unlock()
-	if !ok {
-		return false
-	}
-	select {
-	case ch <- d:
-		return true
-	default:
-		return false
-	}
 }

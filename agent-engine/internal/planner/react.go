@@ -370,13 +370,15 @@ func (r *ReactLoop) executeOne(ctx context.Context, opts Options, call llm.ToolC
 		if timeout <= 0 {
 			timeout = 60 * time.Second
 		}
-		if err := EmitJSON(ctx, emitter, opts.SessionID, EventConfirmRequest, opts.AgentName, map[string]any{
-			"call_id": call.ID, "tool": call.Function.Name, "arguments": args,
-			"timeout_seconds": int(timeout.Seconds()),
-		}); err != nil {
+		decision, err := r.confirmHub.request(ctx, opts.SessionID, call.ID, timeout, func() error {
+			return EmitJSON(ctx, emitter, opts.SessionID, EventConfirmRequest, opts.AgentName, map[string]any{
+				"call_id": call.ID, "tool": call.Function.Name, "arguments": args,
+				"timeout_seconds": int(timeout.Seconds()),
+			})
+		})
+		if err != nil {
 			return "", err
 		}
-		decision := r.confirmHub.Wait(ctx, opts.SessionID, call.ID, timeout)
 		if !decision.Approved {
 			msg := fmt.Sprintf(`{"denied":true,"reason":%q}`, "用户拒绝执行: "+decision.Reason)
 			return msg, r.emitToolResult(ctx, opts, call, msg, "用户拒绝", 0, emitter)
