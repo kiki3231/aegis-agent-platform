@@ -185,13 +185,16 @@ class Driver:
 
     def chat_replay(self):
         agent = self.create_agent("calculator", toolIds=[1])
-        events, request = self.chat(agent, "[calc] verification calculate 6*7")
+        original = "[calc] verification calculate 6*7"
+        events, request = self.chat(agent, original)
         require("42" in json.dumps(self.event(events, "tool_result")), "calculator result missing")
         done = self.event(events, "done")
         require("42" in done["final_answer"], "final answer did not contain actual observation")
         session = self.event(events, "session")["session_id"]
         run_id = done["run_id"]
         count = self.sql(f"SELECT count(*) FROM messages WHERE session_id='{session}'")
+        user_count = self.sql(f"SELECT count(*) FROM messages WHERE session_id='{session}' AND role='user'")
+        assistant_count = self.sql(f"SELECT count(*) FROM messages WHERE session_id='{session}' AND role='assistant'")
         cutoff = next(event["id"] for event in events if event["event"] == "tool_call")
         replay, _ = self.chat(agent, "replacement input must not run", body={"requestId": request["requestId"], "sessionId": session,
             "runId": run_id, "resumeFromSeq": cutoff})
@@ -206,6 +209,54 @@ class Driver:
             require(not any(event["id"] is not None for event in suffix), "terminal cutoff returned a persisted event")
             require(not any(event["event"] in ("done", "error", "token") for event in suffix), "terminal suffix changed business result")
             require(self.sql(f"SELECT count(*) FROM messages WHERE session_id='{session}'") == count, "terminal cutoff duplicated transcript")
+
+        replacement = "zero-cutoff replacement must not replace the first request " + self.prefix
+        persisted = [event for event in events if event["id"] is not None]
+        for message in (original, replacement):
+            replay, _ = self.chat(agent, message, body={"requestId": request["requestId"], "sessionId": session,
+                "runId": run_id, "resumeFromSeq": 0})
+            require([event for event in replay if event["id"] is not None] == persisted, "zero-cutoff replay changed the full persisted event stream")
+            repeated = self.event(replay, "done")
+            require(repeated["run_id"] == run_id and repeated["final_answer"] == done["final_answer"], "zero-cutoff replay changed run or answer")
+            observed = (self.sql(f"SELECT count(*) FROM messages WHERE session_id='{session}'"),
+                self.sql(f"SELECT count(*) FROM messages WHERE session_id='{session}' AND role='user'"),
+                self.sql(f"SELECT count(*) FROM messages WHERE session_id='{session}' AND role='assistant'"))
+            self.actions.append({"evidence": "zero-cutoff transcript counts", "message": message,
+                "expected": [count, user_count, assistant_count], "observed": observed})
+            require(observed == (count, user_count, assistant_count), "zero-cutoff replay duplicated transcript total/user/assistant messages")
+
+        followup = "history after zero-cutoff replay " + self.prefix
+        self.chat(agent, followup, body={"sessionId": session})
+        with urllib.request.urlopen(self.state["urls"]["fixture"] + "/observations", timeout=5) as response:
+            observations = json.load(response)
+        calls = [call for call in observations["requests"] if any(message.get("role") == "user" and message.get("content") == followup
+                 for message in call["messages"])]
+        require(calls, "follow-up production model request was not observed")
+        messages = calls[-1]["messages"]
+        require(sum(message.get("role") == "user" and message.get("content") == original for message in messages) == 1,
+                "zero-cutoff retry duplicated the original user in model history")
+        require(not any(message.get("role") == "user" and message.get("content") == replacement for message in messages),
+                "zero-cutoff retry changed the first request text")
+        tool_call = self.event(events, "tool_call")
+        tool_result = self.event(events, "tool_result")
+        call_id = tool_call["call_id"]
+        prior_calls = [(index, call) for index, message in enumerate(messages) if message.get("role") == "assistant"
+                       for call in message.get("tool_calls", []) if call.get("id") == call_id]
+        prior_results = [(index, message) for index, message in enumerate(messages) if message.get("role") == "tool"
+                         and message.get("tool_call_id") == call_id]
+        require(len(prior_calls) == 1 and len(prior_results) == 1, "historical tool call/result history is incomplete or duplicated")
+        call_index, call = prior_calls[0]
+        result_index, result = prior_results[0]
+        arguments = call.get("function", {}).get("arguments")
+        arguments = json.loads(arguments) if isinstance(arguments, str) else arguments
+        require(call.get("function", {}).get("name") == tool_call["tool"] and arguments == tool_call["arguments"],
+                "historical tool call arguments changed")
+        require(result.get("content") == tool_result["result"] and call_index < result_index,
+                "historical tool result history changed or is out of order")
+        require(any(index > result_index and message.get("role") == "assistant" and message.get("content") == done["final_answer"]
+                    for index, message in enumerate(messages)), "historical assistant answer was lost")
+        self.actions.append({"evidence": "zero-cutoff replay preserved transcript and tool history", "run_id": run_id,
+                             "request_id": request["requestId"], "messages": messages})
 
     def knowledge(self):
         kb = self.api("POST", "/api/v1/knowledge-bases", {"name": self.prefix + "-knowledge"})

@@ -100,5 +100,73 @@ class EvidenceTests(unittest.TestCase):
                 self.assertEqual(driver.docker("inspect", "owned-engine"), "stdout log")
 
 
+class ReplayVerificationTests(unittest.TestCase):
+    driver = EvidenceTests.driver
+
+    def exercise(self, duplicate=False, missing_tool=False):
+        with tempfile.TemporaryDirectory() as directory:
+            driver = self.driver(directory)
+            driver.state["urls"]["fixture"] = "http://fixture.test"
+            original = "[calc] verification calculate 6*7"
+            done = {"run_id": "run-1", "request_id": "request-1", "final_answer": "verified observation 42"}
+            events = [{"event": "session", "data": {"session_id": "session-1"}, "id": None},
+                {"event": "tool_call", "data": {"call_id": "call-1", "tool": "calculator", "arguments": {"expression": "6*7"}}, "id": 1},
+                {"event": "tool_result", "data": {"call_id": "call-1", "result": "42"}, "id": 2},
+                {"event": "done", "data": done, "id": 3}]
+            calls, zero_retries = [], []
+            def chat(agent, message, **kwargs):
+                body = kwargs.get("body", {})
+                calls.append({"message": message, **body})
+                if "resumeFromSeq" in body:
+                    cutoff = body["resumeFromSeq"]
+                    if cutoff == 0:
+                        zero_retries.append(message)
+                    if cutoff >= 3:
+                        return [{"event": "stream_complete", "data": {}, "id": None}], body
+                    return [event for event in events if event["id"] is None or event["id"] > cutoff], body
+                if body.get("sessionId"):
+                    return [{"event": "done", "data": {"final_answer": "followup"}, "id": 4}], body
+                return events, {"requestId": "request-1", "message": original}
+            def sql(query):
+                if "SELECT status" in query:
+                    return "SUCCEEDED"
+                duplicated = duplicate and bool(zero_retries)
+                if "role='user'" in query:
+                    return "2" if duplicated else "1"
+                if "role='assistant'" in query:
+                    return "1"
+                return "5" if duplicated else "4"
+            def observations(*args, **kwargs):
+                followup = calls[-1]["message"]
+                messages = [{"role": "user", "content": original},
+                    {"role": "assistant", "content": "", "tool_calls": [{"id": "call-1", "type": "function", "function": {"name": "calculator", "arguments": '{"expression":"6*7"}'}}]},
+                    {"role": "tool", "tool_call_id": "call-1", "content": "42"},
+                    {"role": "assistant", "content": done["final_answer"]}, {"role": "user", "content": followup}]
+                if missing_tool:
+                    messages = [message for message in messages if message["role"] != "tool"]
+                response = mock.MagicMock()
+                response.__enter__.return_value.read.return_value = DRIVER.json.dumps({"requests": [{"messages": messages}]})
+                return response
+            with mock.patch.object(driver, "create_agent", return_value=7), mock.patch.object(driver, "chat", side_effect=chat), mock.patch.object(driver, "sql", side_effect=sql), mock.patch.object(DRIVER.urllib.request, "urlopen", side_effect=observations):
+                driver.chat_replay()
+            return calls, zero_retries, driver.actions
+
+    def test_zero_cutoff_replays_original_and_changed_input_without_losing_existing_checks(self):
+        calls, zero_retries, actions = self.exercise()
+        self.assertEqual(len(zero_retries), 2)
+        self.assertEqual(zero_retries[0], "[calc] verification calculate 6*7")
+        self.assertNotEqual(zero_retries[0], zero_retries[1])
+        self.assertEqual([call["resumeFromSeq"] for call in calls if "resumeFromSeq" in call], [1, 3, 13, 0, 0])
+        self.assertTrue(any(action.get("evidence") == "zero-cutoff replay preserved transcript and tool history" for action in actions))
+
+    def test_zero_cutoff_duplicate_user_is_a_failure(self):
+        with self.assertRaisesRegex(AssertionError, "zero-cutoff.*transcript"):
+            self.exercise(duplicate=True)
+
+    def test_missing_historical_tool_result_is_a_failure(self):
+        with self.assertRaisesRegex(AssertionError, "tool.*history|history.*tool"):
+            self.exercise(missing_tool=True)
+
+
 if __name__ == "__main__":
     unittest.main()
