@@ -3,7 +3,9 @@ package planner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -56,6 +58,80 @@ func collectEvents() (Emitter, *[]Event) {
 		return nil
 	})
 	return em, events
+}
+
+func TestReactStopsOnEventEmissionFailure(t *testing.T) {
+	emitErr := errors.New("event sink unavailable")
+	for _, test := range []struct {
+		name         string
+		event        EventType
+		maxIter      int
+		wantHandlers int32
+		wantLLMCalls int
+	}{
+		{name: "thought", event: EventThought, maxIter: 3, wantLLMCalls: 1},
+		{name: "tool_call", event: EventToolCall, maxIter: 3, wantLLMCalls: 1},
+		{name: "tool_result", event: EventToolResult, maxIter: 3, wantHandlers: 1, wantLLMCalls: 1},
+		{name: "confirmation", event: EventConfirmRequest, maxIter: 3, wantLLMCalls: 1},
+		{name: "token", event: EventToken, maxIter: 3, wantLLMCalls: 1},
+		{name: "converge_token", event: EventToken, maxIter: 1, wantHandlers: 1, wantLLMCalls: 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client := &scriptedLLM{steps: []llm.Response{
+				{Content: "thinking", ToolCalls: []llm.ToolCall{{ID: "c", Function: llm.FunctionCall{Name: "calculator", Arguments: `{"expression":"6*7"}`}}}},
+				{Content: "42"},
+			}}
+			if test.name == "token" {
+				client.steps = []llm.Response{{Content: "42"}}
+			}
+			var handlerCalls atomic.Int32
+			calculator := calcTool()
+			calculator.Def.RequiresConfirmation = test.event == EventConfirmRequest
+			calculator.Handler = func(context.Context, json.RawMessage) (string, error) {
+				handlerCalls.Add(1)
+				return "42", nil
+			}
+			loop, _ := newTestLoop(client)
+			emitter := EmitterFunc(func(_ context.Context, event Event) error {
+				if event.Type == test.event {
+					return emitErr
+				}
+				return nil
+			})
+			result, err := loop.Run(context.Background(), Options{
+				SessionID: "s", Model: "test", MaxIterations: test.maxIter, ConfirmTimeout: time.Millisecond,
+			}, []*tool.Tool{calculator}, nil, "calculate", emitter)
+			if !errors.Is(err, emitErr) || result != nil {
+				t.Fatalf("Run result=%+v err=%v, want emission failure", result, err)
+			}
+			if got := handlerCalls.Load(); got != test.wantHandlers {
+				t.Fatalf("tool executions=%d, want %d", got, test.wantHandlers)
+			}
+			if client.calls != test.wantLLMCalls {
+				t.Fatalf("LLM calls=%d, want %d", client.calls, test.wantLLMCalls)
+			}
+		})
+	}
+}
+
+type waitingStreamLLM struct{}
+
+func (waitingStreamLLM) Chat(ctx context.Context, _ llm.Request, onChunk func(llm.StreamChunk)) (*llm.Response, error) {
+	onChunk(llm.StreamChunk{ContentDelta: "first token"})
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestReactCancelsLLMOnTokenEmissionFailure(t *testing.T) {
+	emitErr := errors.New("slow consumer")
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	loop, _ := newTestLoop(waitingStreamLLM{})
+	_, err := loop.Run(ctx, Options{SessionID: "s", Model: "test"}, nil, nil, "hello",
+		EmitterFunc(func(context.Context, Event) error { return emitErr }))
+	if !errors.Is(err, emitErr) {
+		t.Fatalf("got %v, want the original emission error", err)
+	}
 }
 
 func TestReactToolCallThenAnswer(t *testing.T) {

@@ -2,12 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -20,27 +21,35 @@ import (
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})))
-	cfg := config.Load()
-
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	if err := run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		slog.Error("ingest_exit", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context) error {
+	cfg := config.Load()
+	ctx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
 
 	pool, err := pgxpool.New(ctx, cfg.PostgresDSN)
 	if err != nil {
-		slog.Error("postgres_connect", "err", err)
-		os.Exit(1)
+		return fmt.Errorf("postgres_connect: %w", err)
 	}
 	defer pool.Close()
 	if err := pool.Ping(ctx); err != nil {
-		slog.Error("postgres_ping", "err", err, "hint", "请确认已执行 data/migrations/004_rag_ingest_inbox.sql")
-		os.Exit(1)
+		return fmt.Errorf("postgres_ping: %w", err)
 	}
 
 	st := store.New(pool)
 	embedder, err := embed.NewFromConfig(cfg, slog.Default())
 	if err != nil {
-		slog.Error("embed_client", "err", err)
-		os.Exit(1)
+		return fmt.Errorf("embed_client: %w", err)
+	}
+	if err := st.ValidateEmbeddingDimensions(ctx, embedder.Dims()); err != nil {
+		return fmt.Errorf("embedding_schema: %w", err)
 	}
 	pipe := &ingest.Pipeline{
 		Store:    st,
@@ -52,8 +61,7 @@ func main() {
 
 	brokers := consumer.SplitBrokers(cfg.KafkaBrokers)
 	if len(brokers) == 0 {
-		slog.Error("kafka_brokers_empty")
-		os.Exit(1)
+		return errors.New("kafka_brokers_empty")
 	}
 	runner := consumer.NewRunner(consumer.Config{
 		Brokers: brokers,
@@ -69,10 +77,12 @@ func main() {
 		_, _ = w.Write([]byte("ok"))
 	})
 	httpSrv := &http.Server{Addr: cfg.MetricsAddr, Handler: mux}
+	defer httpSrv.Close()
+	httpErrors := make(chan error, 1)
 	go func() {
 		slog.Info("ingest_http", "addr", cfg.MetricsAddr)
 		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			slog.Error("ingest_http", "err", err)
+			httpErrors <- err
 		}
 	}()
 
@@ -86,21 +96,42 @@ func main() {
 	runErr := make(chan error, 1)
 	go func() { runErr <- runner.Run(ctx) }()
 
-	select {
-	case <-ctx.Done():
+	result, runnerFinished := waitForTermination(ctx, runErr, httpErrors)
+	if ctx.Err() != nil {
 		slog.Info("ingest_shutdown")
-	case err := <-runErr:
-		if err != nil && err != context.Canceled {
-			slog.Error("ingest_run", "err", err)
-		}
 	}
+	cancelRun()
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer cancel()
-	_ = httpSrv.Shutdown(shutdownCtx)
-	// 给 runner 一点时间退出
+	if err := httpSrv.Shutdown(shutdownCtx); err != nil && result == nil {
+		result = fmt.Errorf("ingest_http_shutdown: %w", err)
+	}
+	if !runnerFinished {
+		select {
+		case err := <-runErr:
+			if err != nil && !errors.Is(err, context.Canceled) && result == nil {
+				result = fmt.Errorf("ingest_run: %w", err)
+			}
+		case <-shutdownCtx.Done():
+			if result == nil {
+				result = fmt.Errorf("ingest_shutdown: %w", shutdownCtx.Err())
+			}
+		}
+	}
+	return result
+}
+
+func waitForTermination(ctx context.Context, runErrors, httpErrors <-chan error) (error, bool) {
 	select {
-	case <-runErr:
-	case <-time.After(2 * time.Second):
+	case <-ctx.Done():
+		return nil, false
+	case err := <-runErrors:
+		if err != nil && !errors.Is(err, context.Canceled) {
+			return fmt.Errorf("ingest_run: %w", err), true
+		}
+		return nil, true
+	case err := <-httpErrors:
+		return fmt.Errorf("ingest_http: %w", err), false
 	}
 }

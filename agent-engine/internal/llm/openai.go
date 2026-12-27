@@ -88,6 +88,10 @@ type chatCompletionChunk struct {
 		CompletionTokens int `json:"completion_tokens"`
 		TotalTokens      int `json:"total_tokens"`
 	} `json:"usage"`
+	Error *struct {
+		Message string `json:"message"`
+		Type    string `json:"type"`
+	} `json:"error"`
 }
 
 func (c *openaiClient) Chat(ctx context.Context, req Request, onChunk func(StreamChunk)) (*Response, error) {
@@ -165,6 +169,7 @@ func (c *openaiClient) consumeStream(r io.Reader, onChunk func(StreamChunk)) (*R
 	var sb strings.Builder
 	toolCalls := make(map[int]*ToolCall, 4)
 	maxIdx := -1
+	completed := false
 
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
@@ -176,17 +181,24 @@ func (c *openaiClient) consumeStream(r io.Reader, onChunk func(StreamChunk)) (*R
 		}
 		data := bytes.TrimSpace(line[len(sseDataPrefix):])
 		if bytes.Equal(data, sseDone) {
+			completed = true
 			break
 		}
 		chunk = chatCompletionChunk{}
 		if err := json.Unmarshal(data, &chunk); err != nil {
-			continue // 容忍个别脏帧
+			return nil, fmt.Errorf("decode stream chunk: %w", err)
+		}
+		if chunk.Error != nil {
+			return nil, fmt.Errorf("llm error: %s", chunk.Error.Message)
 		}
 		if chunk.Usage != nil {
 			out.Usage = Usage{chunk.Usage.PromptTokens, chunk.Usage.CompletionTokens, chunk.Usage.TotalTokens}
 		}
 		if len(chunk.Choices) == 0 {
 			continue
+		}
+		if chunk.Choices[0].FinishReason != "" {
+			completed = true
 		}
 		delta := chunk.Choices[0].Delta
 		if delta.Content != "" {
@@ -213,6 +225,9 @@ func (c *openaiClient) consumeStream(r io.Reader, onChunk func(StreamChunk)) (*R
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, fmt.Errorf("read stream: %w", err)
+	}
+	if !completed {
+		return nil, fmt.Errorf("read stream before completion: %w", io.ErrUnexpectedEOF)
 	}
 
 	out.Content = sb.String()

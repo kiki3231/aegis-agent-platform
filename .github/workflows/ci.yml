@@ -106,6 +106,151 @@ jobs:
       - name: Verify
         run: mvn --batch-mode --no-transfer-progress verify
 
+  console:
+    name: Console
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: agent-console
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: agent-console/package-lock.json
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Test streaming contracts
+        run: npm test
+      - name: Build and verify committed assets
+        run: |
+          npm run build
+          git diff --exit-code -- ../agent-admin/src/main/resources/static
+
+  postgres-contracts:
+    name: PostgreSQL Contracts
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.1-pg16
+        env:
+          POSTGRES_USER: verify
+          POSTGRES_PASSWORD: ci-verification-only
+          POSTGRES_DB: aegis_verify
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U verify -d aegis_verify"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      INGEST_TEST_POSTGRES_DSN: postgres://verify:ci-verification-only@localhost:5432/aegis_verify?sslmode=disable
+      RAG_TEST_POSTGRES_DSN: postgres://verify:ci-verification-only@localhost:5432/aegis_verify?sslmode=disable
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: agent-engine/go.mod
+          cache-dependency-path: |
+            agent-engine/go.sum
+            agent-ingest/go.sum
+      - name: Setup Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+      - name: Engine ownership and persistence contracts
+        working-directory: agent-engine
+        run: go test -race -tags=integration ./cmd/ ./internal/runstore/ ./internal/rag/ -count=1 -v
+      - name: Ingest generation and transaction contracts
+        working-directory: agent-ingest
+        run: go test -race -tags=integration ./cmd/ ./internal/store/ -count=1 -v
+      - name: Admin outbox and concurrent publication contracts
+        working-directory: agent-admin
+        run: >-
+          mvn --batch-mode --no-transfer-progress -Ppostgres-it
+          -Daegis.test.jdbc-url=jdbc:postgresql://localhost:5432/aegis_verify
+          -Daegis.test.db-user=verify
+          -Daegis.test.db-password=ci-verification-only verify
+
+  drill-contracts:
+    name: Drill Failure Contracts
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Compose interpolation and credential boundaries
+        shell: pwsh
+        run: ./scripts/drills/tests/compose-config.tests.ps1
+      - name: Native failures and positive controls
+        shell: pwsh
+        run: ./scripts/drills/tests/native-failures.tests.ps1
+
+  verification-harness:
+    name: Verification Harness
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Verify lifecycle safety and streaming evidence contracts
+        run: python3 -m unittest discover -s scripts/verification -p 'test_*.py' -v
+      - name: Compile Python helpers
+        run: python3 -m compileall -q scripts/verification
+
+  kafka-contracts:
+    name: Kafka Contracts
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      kafka:
+        image: apache/kafka:3.7.2
+        env:
+          KAFKA_NODE_ID: "1"
+          KAFKA_PROCESS_ROLES: broker,controller
+          KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+          KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+          KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
+          KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+          KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+          KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+          KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+          KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+          KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+          KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+          KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+          KAFKA_HEAP_OPTS: -Xms128m -Xmx384m
+        ports:
+          - 9092:9092
+        options: >-
+          --health-cmd "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list"
+          --health-interval 5s
+          --health-timeout 10s
+          --health-retries 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: agent-ingest/go.mod
+          cache-dependency-path: agent-ingest/go.sum
+      - name: Discover and consume newly created partitions
+        working-directory: agent-ingest
+        env:
+          KAFKA_TEST_BROKERS: localhost:9092
+        run: go test -race -tags=kafkaintegration ./internal/consumer/ -count=1 -v
+
   compose-config:
     name: Docker Compose Config
     runs-on: ubuntu-latest

@@ -16,7 +16,7 @@ import (
 
 // failAppendStore 包装 MemoryStore，强制 AppendEvent 失败（R0-1）。
 type failAppendStore struct {
-	runstore.Store
+	runstore.OwnedStore
 	failAfter int // 成功写入 N 次后开始失败；0=立即失败
 	appends   int
 }
@@ -26,7 +26,7 @@ func (f *failAppendStore) AppendEvent(ctx context.Context, e runstore.Event) err
 	if f.appends > f.failAfter {
 		return errors.New("injected append failure")
 	}
-	return f.Store.AppendEvent(ctx, e)
+	return f.OwnedStore.AppendEvent(ctx, e)
 }
 
 func (f *failAppendStore) AppendEventsBatch(ctx context.Context, events []runstore.Event) error {
@@ -34,12 +34,12 @@ func (f *failAppendStore) AppendEventsBatch(ctx context.Context, events []runsto
 	if f.appends > f.failAfter {
 		return errors.New("injected append failure")
 	}
-	return f.Store.AppendEventsBatch(ctx, events)
+	return f.OwnedStore.AppendEventsBatch(ctx, events)
 }
 
 func TestChatEventPersistFailedDoesNotSendAndEndsWithERROR(t *testing.T) {
 	mem := runstore.NewMemoryStore()
-	failing := &failAppendStore{Store: mem, failAfter: 0}
+	failing := &failAppendStore{OwnedStore: mem, failAfter: 0}
 	h := startChatHarnessWithStore(t, failing)
 
 	before := testutil.ToFloat64(metrics.EventPersistFailed)

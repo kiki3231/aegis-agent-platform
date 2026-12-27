@@ -12,6 +12,8 @@ coverage/
 *.out
 *.prof
 coverage.*
+__pycache__/
+*.pyc
 
 # Local runtime data
 data/postgres/

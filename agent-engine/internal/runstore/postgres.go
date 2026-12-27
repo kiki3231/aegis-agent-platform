@@ -44,6 +44,20 @@ func (s *PostgresStore) CreateOrGet(ctx context.Context, p CreateParams) (*Run, 
 	if p.ID == "" {
 		return nil, false, fmt.Errorf("run id is required")
 	}
+	queryRow := s.pool.QueryRow
+	var tx pgx.Tx
+	if p.InitialCheckpoint != nil {
+		if p.InitialCheckpoint.Kind == "" {
+			return nil, false, fmt.Errorf("initial checkpoint requires a kind")
+		}
+		var err error
+		tx, err = s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+		if err != nil {
+			return nil, false, err
+		}
+		defer tx.Rollback(context.Background())
+		queryRow = tx.QueryRow
+	}
 	const insert = `
 INSERT INTO agent_runs (
   id, request_id, session_id, agent_id, agent_version, status,
@@ -53,16 +67,30 @@ ON CONFLICT (request_id) DO NOTHING
 RETURNING id, request_id, session_id, agent_id, agent_version, status,
   definition_snapshot, definition_hash, user_message, trace_id,
   last_event_seq, fencing_token, error_code, error_message, created_at, updated_at`
-	row := s.pool.QueryRow(ctx, insert,
+	row := queryRow(ctx, insert,
 		p.ID, p.RequestID, p.SessionID, p.AgentID, p.AgentVersion,
 		nullableJSON(p.DefinitionSnapshot), p.DefinitionHash, p.UserMessage, p.TraceID,
 	)
 	r, err := scanRun(row)
 	if err == nil {
+		if tx != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO run_checkpoints(run_id,checkpoint_seq,kind,payload)
+VALUES ($1,1,$2,$3::jsonb)`, r.ID, p.InitialCheckpoint.Kind, string(p.InitialCheckpoint.Payload)); err != nil {
+				return nil, false, err
+			}
+			if err := tx.Commit(ctx); err != nil {
+				return nil, false, err
+			}
+		}
 		return r, true, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, false, err
+	}
+	if tx != nil {
+		if err := tx.Rollback(ctx); err != nil {
+			return nil, false, err
+		}
 	}
 	existing, err := s.GetByRequestID(ctx, p.RequestID)
 	if err != nil {
@@ -97,19 +125,63 @@ FROM agent_runs WHERE id=$1`
 	return r, err
 }
 
+func (s *PostgresStore) ClaimOwnership(ctx context.Context, owner Ownership) (*Run, error) {
+	if owner.RunID == "" || owner.Token <= 0 {
+		return nil, fmt.Errorf("ownership requires a run id and positive token")
+	}
+	r, err := scanRun(s.pool.QueryRow(ctx, `
+UPDATE agent_runs SET fencing_token=$2, updated_at=now()
+WHERE id=$1 AND fencing_token<$2 AND status NOT IN ('SUCCEEDED','FAILED','CANCELLED')
+RETURNING id, request_id, session_id, agent_id, agent_version, status,
+ definition_snapshot, definition_hash, user_message, trace_id,
+ last_event_seq, fencing_token, error_code, error_message, created_at, updated_at`, owner.RunID, owner.Token))
+	if err == nil {
+		return r, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	r, err = s.GetByID(ctx, owner.RunID)
+	if err != nil {
+		return nil, err
+	}
+	if runstatus.Terminal(r.Status) {
+		return r, ErrTerminal
+	}
+	return nil, ErrFenced
+}
+
 func (s *PostgresStore) UpdateStatus(ctx context.Context, runID string, from, to runstatus.Status, errCode, errMsg string) error {
+	return s.updateStatus(ctx, Ownership{RunID: runID}, from, to, errCode, errMsg)
+}
+
+func (s *PostgresStore) UpdateStatusOwned(ctx context.Context, owner Ownership, from, to runstatus.Status, errCode, errMsg string) error {
+	if owner.Token <= 0 {
+		return fmt.Errorf("owned status requires a positive token")
+	}
+	return s.updateStatus(ctx, owner, from, to, errCode, errMsg)
+}
+
+func (s *PostgresStore) updateStatus(ctx context.Context, owner Ownership, from, to runstatus.Status, errCode, errMsg string) error {
 	if err := runstatus.Transition(from, to); err != nil {
 		return err
 	}
 	tag, err := s.pool.Exec(ctx, `
 UPDATE agent_runs
 SET status=$1, error_code=$2, error_message=$3, updated_at=now()
-WHERE id=$4 AND status=$5`, string(to), errCode, errMsg, runID, string(from))
+WHERE id=$4 AND status=$5 AND fencing_token=$6`, string(to), errCode, errMsg, owner.RunID, string(from), owner.Token)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("status update affected 0 rows (run=%s from=%s)", runID, from)
+		r, err := s.GetByID(ctx, owner.RunID)
+		if err != nil {
+			return err
+		}
+		if r.FencingToken != owner.Token {
+			return ErrFenced
+		}
+		return fmt.Errorf("status mismatch: have %s want %s", r.Status, from)
 	}
 	return nil
 }
@@ -121,13 +193,14 @@ func (s *PostgresStore) AppendEvent(ctx context.Context, e Event) error {
 // AppendEventsBatch 在单事务 + 单次 fencing 校验 + 单条 UNNEST 批量插入内写入多条事件，
 // 将逐 token 流式的 N 次事务/锁竞争收敛为 1 次。
 func (s *PostgresStore) AppendEventsBatch(ctx context.Context, events []Event) error {
+	if err := validateEventBatch(events); err != nil {
+		return err
+	}
 	if len(events) == 0 {
 		return nil
 	}
 	runID := events[0].RunID
-	var maxSeq int64
-	var maxToken int64
-	finalStatus := ""
+	token := events[0].FencingToken
 	seqs := make([]int64, len(events))
 	types := make([]string, len(events))
 	datas := make([]string, len(events))
@@ -139,44 +212,47 @@ func (s *PostgresStore) AppendEventsBatch(ctx context.Context, events []Event) e
 		datas[i] = nullableJSON(e.Data)
 		agents[i] = e.AgentName
 		statuses[i] = string(e.RunStatus)
-		if e.EventSeq > maxSeq {
-			maxSeq = e.EventSeq
-		}
-		if e.FencingToken > maxToken {
-			maxToken = e.FencingToken
-		}
-		if e.RunStatus != "" {
-			finalStatus = string(e.RunStatus)
-		}
 	}
 
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-
-	// 存储层 fencing token 单调校验（Kleppmann 模式）+ 禁止覆盖已终态状态
-	tag, err := tx.Exec(ctx, `
-UPDATE agent_runs
-SET last_event_seq = GREATEST(last_event_seq, $2),
+	// 同一语句内锁定 owner、追加事件并投影状态。重复事件没有 RETURNING 行，
+	// 因此不能借重放覆盖状态，也无需额外的 BEGIN/COMMIT 网络往返。
+	tag, err := s.pool.Exec(ctx, `
+WITH owner AS MATERIALIZED (
+  SELECT id, last_event_seq FROM agent_runs
+  WHERE id=$1 AND fencing_token=$7
+  FOR UPDATE
+), inserted AS (
+  INSERT INTO run_events (run_id, event_seq, event_type, data, agent_name, run_status)
+  SELECT owner.id, event_seq, event_type, data::jsonb, agent_name, run_status
+  FROM owner CROSS JOIN unnest($2::bigint[], $3::text[], $4::text[], $5::text[], $6::text[])
+    AS event(event_seq, event_type, data, agent_name, run_status)
+  ON CONFLICT (run_id, event_seq) DO NOTHING
+  RETURNING event_seq, run_status
+), projected AS (
+  SELECT MAX(event_seq) AS max_seq,
+    COALESCE(
+      (array_agg(run_status ORDER BY event_seq) FILTER
+        (WHERE run_status IN ('SUCCEEDED','FAILED','CANCELLED')))[1],
+      (array_agg(run_status ORDER BY event_seq DESC) FILTER (WHERE run_status <> ''))[1]
+    ) AS next_status
+  FROM inserted WHERE event_seq > (SELECT last_event_seq FROM owner)
+)
+UPDATE agent_runs AS run
+SET last_event_seq = GREATEST(run.last_event_seq, COALESCE(projected.max_seq, 0)),
     status = CASE
-      WHEN $3 <> '' AND status NOT IN ('SUCCEEDED','FAILED','CANCELLED') THEN $3
-      ELSE status
-    END,
-    fencing_token = CASE
-      WHEN $4 > fencing_token THEN $4
-      ELSE fencing_token
+      WHEN run.status NOT IN ('SUCCEEDED','FAILED','CANCELLED')
+        THEN COALESCE(projected.next_status, run.status)
+      ELSE run.status
     END,
     updated_at = now()
-WHERE id=$1 AND ($4 <= 0 OR fencing_token <= $4)`,
-		runID, maxSeq, finalStatus, maxToken)
+FROM owner, projected WHERE run.id = owner.id`,
+		runID, seqs, types, datas, agents, statuses, token)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
 		var exists bool
-		if qerr := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM agent_runs WHERE id=$1)`, runID).Scan(&exists); qerr != nil {
+		if qerr := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM agent_runs WHERE id=$1)`, runID).Scan(&exists); qerr != nil {
 			return qerr
 		}
 		if !exists {
@@ -184,15 +260,7 @@ WHERE id=$1 AND ($4 <= 0 OR fencing_token <= $4)`,
 		}
 		return ErrFenced
 	}
-	_, err = tx.Exec(ctx, `
-INSERT INTO run_events (run_id, event_seq, event_type, data, agent_name, run_status)
-SELECT $1, unnest($2::bigint[]), unnest($3::text[]), unnest($4::text[])::jsonb, unnest($5::text[]), unnest($6::text[])
-ON CONFLICT (run_id, event_seq) DO NOTHING`,
-		runID, seqs, types, datas, agents, statuses)
-	if err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return nil
 }
 
 func (s *PostgresStore) ListEventsAfter(ctx context.Context, runID string, afterSeq int64) ([]Event, error) {
@@ -219,11 +287,33 @@ FROM run_events WHERE run_id=$1 AND event_seq>$2 ORDER BY event_seq ASC`, runID,
 }
 
 func (s *PostgresStore) SaveCheckpoint(ctx context.Context, runID, kind string, payload []byte) (Checkpoint, error) {
-	tx, err := s.pool.Begin(ctx)
+	return s.saveCheckpoint(ctx, Ownership{RunID: runID}, kind, payload)
+}
+
+func (s *PostgresStore) SaveCheckpointOwned(ctx context.Context, owner Ownership, kind string, payload []byte) (Checkpoint, error) {
+	if owner.Token <= 0 {
+		return Checkpoint{}, fmt.Errorf("owned checkpoint requires a positive token")
+	}
+	return s.saveCheckpoint(ctx, owner, kind, payload)
+}
+
+func (s *PostgresStore) saveCheckpoint(ctx context.Context, owner Ownership, kind string, payload []byte) (Checkpoint, error) {
+	runID := owner.RunID
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return Checkpoint{}, err
 	}
 	defer tx.Rollback(ctx)
+	var token int64
+	if err := tx.QueryRow(ctx, `SELECT fencing_token FROM agent_runs WHERE id=$1 FOR UPDATE`, runID).Scan(&token); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Checkpoint{}, ErrNotFound
+		}
+		return Checkpoint{}, err
+	}
+	if token != owner.Token {
+		return Checkpoint{}, ErrFenced
+	}
 
 	var next int64
 	err = tx.QueryRow(ctx, `

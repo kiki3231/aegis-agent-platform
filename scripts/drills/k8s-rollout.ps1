@@ -12,6 +12,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "common.ps1")
 $Root = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 Set-Location $Root
 
@@ -61,13 +62,10 @@ if (-not $kustomizeOk) {
     $steps += "Cluster reachable but -Apply not set; no mutations performed."
 } else {
     Write-Host "Applying kustomize and exercising rollout undo..."
-    & kubectl apply -k deploy/k8s
-    if ($LASTEXITCODE -ne 0) { throw "kubectl apply -k failed" }
-    & kubectl -n $Namespace rollout status deploy/$Deployment --timeout=180s
-    if ($LASTEXITCODE -ne 0) { throw "rollout status failed" }
-    & kubectl -n $Namespace rollout undo deploy/$Deployment
-    & kubectl -n $Namespace rollout status deploy/$Deployment --timeout=180s
-    if ($LASTEXITCODE -ne 0) { throw "rollout undo status failed" }
+    Invoke-DrillCommand kubectl @("apply", "-k", "deploy/k8s") | Out-Host
+    Invoke-DrillCommand kubectl @("-n", $Namespace, "rollout", "status", "deploy/$Deployment", "--timeout=180s") | Out-Host
+    Invoke-DrillCommand kubectl @("-n", $Namespace, "rollout", "undo", "deploy/$Deployment") | Out-Host
+    Invoke-DrillCommand kubectl @("-n", $Namespace, "rollout", "status", "deploy/$Deployment", "--timeout=180s") | Out-Host
     $result = "PASS"
     $steps += "apply -k + rollout status + rollout undo => PASS"
 }

@@ -3,6 +3,7 @@
 # 用法：在仓库根目录执行 .\scripts\drills\redis-interrupt.ps1
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "common.ps1")
 $Root = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 Set-Location $Root
 
@@ -13,7 +14,7 @@ if (-not $EngineHealth) { $EngineHealth = "http://127.0.0.1:9091/metrics" }
 
 Write-Host "== D1 Redis interrupt drill =="
 Write-Host "Stopping $RedisContainer ..."
-docker stop $RedisContainer | Out-Null
+Invoke-DrillCommand docker @("stop", $RedisContainer) | Out-Null
 
 Start-Sleep -Seconds 2
 

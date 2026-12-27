@@ -12,6 +12,8 @@ public interface OutboxEventRepository extends JpaRepository<OutboxEventEntity, 
     @Query(value = """
             SELECT * FROM outbox_events
             WHERE status = 'PENDING'
+              AND ((aggregate_type = 'tool' AND event_type IN ('TOOL_UPSERT', 'TOOL_DELETE'))
+                OR (aggregate_type = 'mcp_server' AND event_type IN ('MCP_UPSERT', 'MCP_DELETE')))
             ORDER BY id
             LIMIT :limit
             FOR UPDATE SKIP LOCKED

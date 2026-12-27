@@ -93,3 +93,65 @@ func TestIdempotencyKeyContext(t *testing.T) {
 		t.Fatal("roundtrip")
 	}
 }
+
+type completionStore struct {
+	toolinv.Store
+	err error
+}
+
+func (s completionStore) UpdateStatus(ctx context.Context, id string, from, to toolinv.Status, digest, body, message string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if toolinv.Terminal(to) && s.err != nil {
+		return s.err
+	}
+	return s.Store.UpdateStatus(ctx, id, from, to, digest, body, message)
+}
+
+func TestExecuteCallPersistsUnknownAfterParentCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	exec := NewExecutor(nil, time.Second)
+	exec.SetTracker(toolinv.NewTracker(completionStore{Store: toolinv.NewMemoryStore()}, toolinv.NewMemoryDeduper()))
+	write := &Tool{
+		Def: Definition{Name: "cancelled_write", ReadOnly: false},
+		Handler: func(context.Context, json.RawMessage) (string, error) {
+			cancel()
+			return "", context.Canceled
+		},
+	}
+	meta := CallMeta{SessionID: "s", RunID: "r", CallID: "c"}
+	result := exec.ExecuteCall(ctx, meta, write, json.RawMessage(`{}`))
+	if !errors.Is(result.Err, context.Canceled) || result.Status != toolinv.Unknown {
+		t.Fatalf("cancelled execution: status=%s err=%v", result.Status, result.Err)
+	}
+	replay := exec.ExecuteCall(context.Background(), meta, write, json.RawMessage(`{}`))
+	if !errors.Is(replay.Err, toolinv.ErrUnknownNoRetry) {
+		t.Fatalf("cancelled write replay: got %v, want ErrUnknownNoRetry", replay.Err)
+	}
+}
+
+func TestExecuteCallSurfacesCompletionFailure(t *testing.T) {
+	auditErr := errors.New("audit storage unavailable")
+	for _, readOnly := range []bool{false, true} {
+		name := "side_effect"
+		wantStatus := toolinv.Unknown
+		if readOnly {
+			name = "read_only"
+			wantStatus = toolinv.Failed
+		}
+		t.Run(name, func(t *testing.T) {
+			exec := NewExecutor(nil, time.Second)
+			exec.SetTracker(toolinv.NewTracker(completionStore{Store: toolinv.NewMemoryStore(), err: auditErr}, toolinv.NewMemoryDeduper()))
+			write := &Tool{
+				Def:     Definition{Name: "work", ReadOnly: readOnly},
+				Handler: func(context.Context, json.RawMessage) (string, error) { return "done", nil },
+			}
+			result := exec.ExecuteCall(context.Background(), CallMeta{RunID: "r", CallID: "c"}, write, json.RawMessage(`{}`))
+			if !errors.Is(result.Err, auditErr) || result.Status != wantStatus {
+				t.Fatalf("completion failure: status=%s err=%v, want %s and audit error", result.Status, result.Err, wantStatus)
+			}
+		})
+	}
+}

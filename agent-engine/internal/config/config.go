@@ -61,6 +61,7 @@ type Config struct {
 	EventQueuePolicy string // drop_tokens | fail_fast
 
 	// RAG 查询向量化（与 agent-ingest 共用 EMBED_*；无 Key 时 Mock，仅联调）
+	EmbedMode    string
 	EmbedBaseURL string
 	EmbedAPIKey  string
 	EmbedModel   string
@@ -109,6 +110,7 @@ func Load() *Config {
 		EventQueueSize:   getInt("EVENT_QUEUE_SIZE", 64),
 		EventQueuePolicy: getEnv("EVENT_QUEUE_POLICY", "drop_tokens"),
 
+		EmbedMode:    getEnv("EMBED_MODE", ""),
 		EmbedBaseURL: getEnv("EMBED_BASE_URL", ""),
 		EmbedAPIKey:  getEnv("EMBED_API_KEY", ""),
 		EmbedModel:   getEnv("EMBED_MODEL", "text-embedding-3-small"),
