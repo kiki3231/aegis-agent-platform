@@ -315,6 +315,18 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 		}
 		return err
 	})
+	assertOwnership := func(c context.Context) error {
+		if err := s.leases.Assert(c, leaseHandle); err != nil {
+			return err
+		}
+		if err := runstore.AssertOwnership(c, s.runs, owner); err != nil {
+			if errors.Is(err, runstore.ErrFenced) {
+				return lease.ErrFenced
+			}
+			return err
+		}
+		return nil
+	}
 
 	events := eventq.New(s.queueSize, s.queuePolicy)
 	senderStopped := make(chan struct{})
@@ -487,10 +499,11 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 	emitter := events.Emitter()
 
 	extras := &agentrt.RunExtras{
-		Checkpoints:  checkpointSink,
-		Resume:       resumeState,
-		FencingToken: leaseHandle.Token,
-		RunID:        runID,
+		Checkpoints:     checkpointSink,
+		Resume:          resumeState,
+		FencingToken:    leaseHandle.Token,
+		RunID:           runID,
+		AssertOwnership: assertOwnership,
 	}
 
 	runCtx, span := otelx.Start(runExecCtx, otelx.SpanAgentRun,

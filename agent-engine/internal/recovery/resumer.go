@@ -100,6 +100,18 @@ func (r *Resumer) resumeOwned(ctx context.Context, run *runstore.Run, leaseHandl
 		}
 		return err
 	})
+	assertOwnership := func(c context.Context) error {
+		if err := r.Leases.Assert(c, leaseHandle); err != nil {
+			return err
+		}
+		if err := runstore.AssertOwnership(c, r.Runs, owner); err != nil {
+			if errors.Is(err, runstore.ErrFenced) {
+				return lease.ErrFenced
+			}
+			return err
+		}
+		return nil
+	}
 
 	// 批量落库缓冲：恢复路径无实时客户端，将连续 TOKEN 合并为单事务批量写入，降低 PG 写放大
 	var emitMu sync.Mutex
@@ -145,10 +157,11 @@ func (r *Resumer) resumeOwned(ctx context.Context, run *runstore.Run, leaseHandl
 	})
 
 	extras := &agentrt.RunExtras{
-		Checkpoints:  checkpointSink,
-		Resume:       resumeState,
-		FencingToken: leaseHandle.Token,
-		RunID:        run.ID,
+		Checkpoints:     checkpointSink,
+		Resume:          resumeState,
+		FencingToken:    leaseHandle.Token,
+		RunID:           run.ID,
+		AssertOwnership: assertOwnership,
 	}
 
 	slog.Info("recovery_resume_start", "run_id", run.ID, "request_id", run.RequestID, "owner", leaseHandle.OwnerID)
