@@ -1,6 +1,8 @@
 import importlib.util
 from pathlib import Path
 import unittest
+from unittest import mock
+import tempfile
 
 
 SPEC = importlib.util.spec_from_file_location("aegis_driver", Path(__file__).with_name("drive.py"))
@@ -23,6 +25,32 @@ class StreamingParserTests(unittest.TestCase):
     def test_invalid_json_is_a_failure(self):
         with self.assertRaises(ValueError):
             list(DRIVER.events_from_lines([b"data: broken\n", b"\n"]))
+
+
+class EvidenceTests(unittest.TestCase):
+    def driver(self, directory):
+        path = Path(directory) / "state.json"
+        path.write_text('{"urls":{"admin":"http://127.0.0.1:1"},"id":"test","commit":"test"}', encoding="utf-8")
+        return DRIVER.Driver(path)
+
+    def test_database_observation_forces_read_only_and_is_recorded(self):
+        with tempfile.TemporaryDirectory() as directory:
+            driver = self.driver(directory)
+            with mock.patch.object(driver, "owned_container", return_value="owned-postgres"), mock.patch.object(driver, "docker", return_value="1") as docker:
+                self.assertEqual(driver.sql("SELECT count(*) FROM messages"), "1")
+                self.assertIn("PGOPTIONS=-c default_transaction_read_only=on", docker.call_args.args)
+            self.assertEqual(driver.actions[-1]["result"], "1")
+            with self.assertRaises(AssertionError):
+                driver.sql("DELETE FROM messages")
+
+    def test_login_failure_preserves_evidence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            driver = self.driver(directory)
+            with mock.patch.object(driver, "login", side_effect=RuntimeError("login failed")):
+                with self.assertRaisesRegex(RuntimeError, "login failed"):
+                    driver.run([])
+            self.assertTrue((driver.directory / "actions.json").is_file())
+            self.assertTrue((driver.directory / "results.json").is_file())
 
 
 if __name__ == "__main__":

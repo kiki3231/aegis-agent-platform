@@ -62,10 +62,12 @@ test-console:
 
 # 需 Docker 与专用 pgvector 验证库，环境变量见项目验证技能。
 test-integration:
-	cd agent-engine && go test -race -tags=integration ./internal/runstore/ ./internal/rag/ -count=1 -v
-	cd agent-ingest && go test -race -tags=integration ./internal/store/ -count=1 -v
+	cd agent-engine && go test -race -tags=integration ./cmd/ ./internal/runstore/ ./internal/rag/ -count=1 -v
+	cd agent-ingest && go test -race -tags=integration ./cmd/ ./internal/store/ -count=1 -v
 
 verify:
+	python -m unittest discover -s scripts/verification -p 'test_*.py' -v
+	python -m compileall -q scripts/verification
 	cd agent-console && npm ci && npm test && npm run build
 	cd agent-engine && test -z "$$(gofmt -l .)" && go vet ./... && go test -race -count=1 ./...
 	cd agent-ingest && test -z "$$(gofmt -l .)" && go vet ./... && go test -race -count=1 ./...

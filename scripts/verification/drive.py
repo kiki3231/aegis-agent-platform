@@ -90,7 +90,10 @@ class Driver:
 
     def sql(self, query):
         require(query.lstrip().upper().startswith("SELECT "), "verification evidence SQL must be read-only SELECT")
-        return self.docker("exec", self.owned_container("postgres"), "psql", "-U", "verify", "-d", "aegis_verify", "-At", "-c", query)
+        result = self.docker("exec", "--env", "PGOPTIONS=-c default_transaction_read_only=on", self.owned_container("postgres"),
+                             "psql", "-U", "verify", "-d", "aegis_verify", "-At", "-c", query)
+        self.actions.append({"evidence": "read-only PostgreSQL observation", "query": query, "result": result})
+        return result
 
     def wait(self, description, predicate, timeout=60):
         deadline = time.monotonic() + timeout
@@ -110,11 +113,11 @@ class Driver:
         require(published["status"] == "published", "agent was not published")
         return agent["id"]
 
-    def chat(self, agent, message, *, body=None, on_event=None, terminal="done"):
+    def chat(self, agent, message, *, body=None, on_event=None, terminal="done", role="admin", require_session=True):
         payload = {"agentId": agent, "message": message, "requestId": self.prefix + "-" + uuid.uuid4().hex}
         payload.update(body or {})
         request = urllib.request.Request(self.base + "/api/v1/chat", data=json.dumps(payload).encode(), method="POST",
-            headers={"Content-Type": "application/json", "Accept": "text/event-stream", "Authorization": "Bearer " + self.tokens["admin"]})
+            headers={"Content-Type": "application/json", "Accept": "text/event-stream", "Authorization": "Bearer " + self.tokens[role]})
         events = []
         started = time.monotonic()
         try:
@@ -125,11 +128,12 @@ class Driver:
                     if on_event:
                         on_event(event, events)
         finally:
-            self.actions.append({"method": "POST", "path": "/api/v1/chat", "role": "admin", "request": payload,
+            self.actions.append({"method": "POST", "path": "/api/v1/chat", "role": role, "request": payload,
                                  "events": events, "elapsed_ms": round((time.monotonic() - started) * 1000, 2)})
         sequence = [event["id"] for event in events if event["id"] is not None]
         require(sequence == sorted(set(sequence)), f"SSE sequence is duplicated or out of order: {sequence}")
-        require(any(event["event"] == "session" for event in events), "first-session metadata missing")
+        if require_session:
+            require(any(event["event"] == "session" for event in events), "first-session metadata missing")
         if terminal:
             require(any(event["event"] == terminal for event in events), f"missing terminal {terminal}: {events}")
             if terminal == "error":
@@ -159,6 +163,23 @@ class Driver:
         records = self.api("GET", f"/api/v1/agents/{agent}/versions")
         require(len(records) == 5 and sum(v["status"] == "published" for v in records) == 1, "publication invariant failed")
 
+    def session_access(self):
+        agent = self.create_agent("session-access")
+        events, _ = self.chat(agent, "admin owned session " + self.prefix)
+        session = self.event(events, "session")["session_id"]
+        count = self.sql(f"SELECT count(*) FROM messages WHERE session_id='{session}'")
+        self.api("POST", f"/api/v1/sessions/{session}/cancel", {}, role="developer", expected=403)
+        self.api("POST", "/api/v1/chat/confirm", {"sessionId": session, "callId": "forbidden", "approved": True}, role="developer", expected=403)
+        denied, _ = self.chat(agent, "forbidden continuation", body={"sessionId": session, "userId": "admin"}, role="developer",
+                              terminal="error", require_session=False)
+        require(self.event(denied, "error")["code"] == "FORBIDDEN", "cross-owner chat was accepted")
+        require(self.sql(f"SELECT count(*) FROM messages WHERE session_id='{session}'") == count, "denied session continuation changed transcript")
+        own, _ = self.chat(agent, "developer owned session " + self.prefix, body={"userId": "admin"}, role="developer")
+        developer_session = self.event(own, "session")["session_id"]
+        require(self.sql(f"SELECT user_id FROM sessions WHERE id='{developer_session}'") == "developer", "client userId spoofed session owner")
+        self.api("POST", f"/api/v1/sessions/{developer_session}/cancel", {}, role="admin")
+        self.api("POST", f"/api/v1/sessions/{self.prefix}-unknown/cancel", {}, role="admin", expected=404)
+
     def chat_replay(self):
         agent = self.create_agent("calculator", toolIds=[1])
         events, request = self.chat(agent, "[calc] verification calculate 6*7")
@@ -175,6 +196,13 @@ class Driver:
         require(self.event(replay, "done")["final_answer"] == done["final_answer"], "terminal retry re-executed")
         require(self.sql(f"SELECT count(*) FROM messages WHERE session_id='{session}'") == count, "resume duplicated transcript")
         require(self.sql(f"SELECT status FROM agent_runs WHERE id='{run_id}'") == "SUCCEEDED", "run not durably successful")
+        done_seq = next(event["id"] for event in events if event["event"] == "done")
+        for terminal_cutoff in (done_seq, done_seq + 10):
+            suffix, _ = self.chat(agent, "terminal replay must not execute", body={"requestId": request["requestId"],
+                "sessionId": session, "runId": run_id, "resumeFromSeq": terminal_cutoff}, terminal="stream_complete")
+            require(not any(event["id"] is not None for event in suffix), "terminal cutoff returned a persisted event")
+            require(not any(event["event"] in ("done", "error", "token") for event in suffix), "terminal suffix changed business result")
+            require(self.sql(f"SELECT count(*) FROM messages WHERE session_id='{session}'") == count, "terminal cutoff duplicated transcript")
 
     def knowledge(self):
         kb = self.api("POST", "/api/v1/knowledge-bases", {"name": self.prefix + "-knowledge"})
@@ -275,7 +303,7 @@ class Driver:
                 state["killed"] = True
                 state["killed_at"] = time.monotonic()
         try:
-            self.chat(agent, "[failover] " + self.prefix, on_event=kill_owner, terminal=None)
+            _interrupted, request = self.chat(agent, "[failover] " + self.prefix, on_event=kill_owner, terminal=None)
             require(state["killed"], "owner failure was not exercised")
             self.wait("survivor recovery", lambda: self.sql(f"SELECT status FROM agent_runs WHERE id='{state['run_id']}'") == "SUCCEEDED", timeout=60)
             row = self.sql(f"SELECT fencing_token || '|' || last_event_seq FROM agent_runs WHERE id='{state['run_id']}'")
@@ -283,7 +311,41 @@ class Driver:
             self.actions.append({"evidence": "real owner loss recovery", "run_id": state["run_id"], "rto_seconds": round(time.monotonic() - state["killed_at"], 3), "durable_state": row})
         finally:
             self.docker("start", victim)
+            self.refresh_engine_ports("engine_a")
             self.wait("restored engine", lambda: self.http_ready(self.state["urls"]["engine_a"] + "/readyz"), timeout=30)
+        run_id, session = state["run_id"], state["session"]
+        last_seq = int(row.split("|")[1])
+        for _ in range(2):
+            suffix, _ = self.chat(agent, "resume after real owner loss", body={"requestId": request["requestId"],
+                "sessionId": session, "runId": run_id, "resumeFromSeq": last_seq}, terminal="stream_complete")
+            require(not any(event["id"] is not None for event in suffix), "completed failover suffix replayed an event")
+            require(self.sql(f"SELECT count(*) FROM messages WHERE session_id='{session}' AND role='assistant'") == "1",
+                    "first recovery answer was lost or duplicated")
+        answer = self.sql(f"SELECT content FROM messages WHERE session_id='{session}' AND role='assistant'")
+        require(answer, "recovered transcript answer is empty")
+        followup = "history after recovery " + self.prefix
+        self.chat(agent, followup, body={"sessionId": session})
+        with urllib.request.urlopen(self.state["urls"]["fixture"] + "/observations", timeout=5) as response:
+            observations = json.load(response)
+        calls = [call for call in observations["requests"] if any(message.get("role") == "user" and message.get("content") == followup
+                 for message in call["messages"])]
+        require(calls and any(message.get("role") == "assistant" and message.get("content") == answer
+                for message in calls[-1]["messages"]), "next model request omitted recovered assistant history")
+        self.actions.append({"evidence": "next production model request contains recovered assistant", "messages": calls[-1]["messages"]})
+
+    def refresh_engine_ports(self, service):
+        details = json.loads(self.docker("inspect", self.owned_container(service)))[0]
+        for target, key in ((9091, service), (50051, service + "_grpc")):
+            bindings = details["NetworkSettings"]["Ports"][str(target) + "/tcp"]
+            require(bindings and bindings[0]["HostIp"] == "127.0.0.1", "restored port is not loopback-only")
+            self.state["ports"][key] = int(bindings[0]["HostPort"])
+        self.state["urls"][service] = "http://127.0.0.1:" + str(self.state["ports"][service])
+        self.state["grpc_targets"][service] = "127.0.0.1:" + str(self.state["ports"][service + "_grpc"])
+        temporary = self.state_path.with_suffix(".json.tmp")
+        temporary.write_text(json.dumps(self.state, ensure_ascii=False, indent=2), encoding="utf-8")
+        temporary.replace(self.state_path)
+        self.actions.append({"evidence": "restored container port mapping", "service": service,
+                             "http": self.state["urls"][service], "grpc": self.state["grpc_targets"][service]})
 
     @staticmethod
     def http_ready(url):
@@ -294,8 +356,8 @@ class Driver:
             return False
 
     def run(self, features):
-        self.login()
         try:
+            self.login()
             for name in features:
                 started = time.monotonic()
                 try:
@@ -311,7 +373,7 @@ class Driver:
             self.save()
 
 
-FEATURES = ["auth_rbac", "agent_versioning", "chat_replay", "knowledge", "supervisor_mcp", "confirmation", "failures_cancel", "failover"]
+FEATURES = ["auth_rbac", "agent_versioning", "session_access", "chat_replay", "knowledge", "supervisor_mcp", "confirmation", "failures_cancel", "failover"]
 
 
 if __name__ == "__main__":

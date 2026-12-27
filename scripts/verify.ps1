@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
     [switch]$Integration,
+    [switch]$KafkaIntegration,
     [switch]$CheckGeneratedAssets,
     [string]$EvidenceDirectory = "artifacts/verification/$(Get-Date -Format 'yyyyMMdd-HHmmss')"
 )
@@ -40,6 +41,11 @@ try {
             }
         }
     }
+    if ($KafkaIntegration -and [string]::IsNullOrWhiteSpace($env:KAFKA_TEST_BROKERS)) {
+        throw 'Kafka verification requires KAFKA_TEST_BROKERS for a disposable broker'
+    }
+    Invoke-VerificationCheck 'verification-harness-contracts' '.' { & python -m unittest discover -s scripts/verification -p 'test_*.py' -v }
+    Invoke-VerificationCheck 'verification-python-compile' '.' { & python -m compileall -q scripts/verification }
     foreach ($module in @('agent-engine','agent-ingest')) {
         Invoke-VerificationCheck "$module-format" $module {
             $unformatted = & gofmt -l .
@@ -72,12 +78,15 @@ try {
     }
     if ($Integration) {
         Invoke-VerificationCheck 'engine-postgres' 'agent-engine' { & go test -race -tags=integration ./cmd/ ./internal/runstore/ ./internal/rag/ -count=1 -v }
-        Invoke-VerificationCheck 'ingest-postgres' 'agent-ingest' { & go test -race -tags=integration ./internal/store/ -count=1 -v }
+        Invoke-VerificationCheck 'ingest-postgres' 'agent-ingest' { & go test -race -tags=integration ./cmd/ ./internal/store/ -count=1 -v }
+    }
+    if ($KafkaIntegration) {
+        Invoke-VerificationCheck 'ingest-kafka' 'agent-ingest' { & go test -race -tags=kafkaintegration ./internal/consumer/ -count=1 -v }
     }
     Invoke-VerificationCheck 'diff-whitespace' '.' { & git diff --check }
 } finally {
     $sha = & git -C $repository rev-parse HEAD
-    [pscustomobject]@{ commit=$sha; integration=[bool]$Integration; checks=$checks.ToArray() } |
+    [pscustomobject]@{ commit=$sha; integration=[bool]$Integration; kafkaIntegration=[bool]$KafkaIntegration; checks=$checks.ToArray() } |
         ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 (Join-Path $evidence 'verification.json')
     Write-Output "Verification evidence saved in $evidence"
 }
