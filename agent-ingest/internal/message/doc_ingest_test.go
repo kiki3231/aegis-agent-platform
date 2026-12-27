@@ -67,3 +67,19 @@ func TestParseDocIngestRejectsFieldsLongerThanStorageLimit(t *testing.T) {
 		})
 	}
 }
+
+func TestParseDocIngestRejectsNULInStorageFields(t *testing.T) {
+	for _, name := range []string{"message_id", "external_id", "title", "source", "content"} {
+		t.Run(name, func(t *testing.T) {
+			body := map[string]any{"message_id": "m", "external_id": "doc", "kb_id": 1, "title": "Title", "source": "source", "content": "content"}
+			body[name] = "before\x00after"
+			raw, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ParseDocIngest(raw); err == nil {
+				t.Fatalf("accepted PostgreSQL-incompatible NUL in %s", name)
+			}
+		})
+	}
+}
