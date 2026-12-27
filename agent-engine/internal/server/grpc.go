@@ -138,6 +138,26 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 		}
 	}
 	model := def.Model
+	existing, lookupErr := s.runs.GetByRequestID(stream.Context(), requestID)
+	if lookupErr != nil && !errors.Is(lookupErr, runstore.ErrNotFound) {
+		return s.sendError(stream, sessionID, candidateRunID, 0, "STORE_UNAVAILABLE", "读取已有请求失败: "+lookupErr.Error())
+	}
+	if lookupErr == nil {
+		if existing == nil {
+			return s.sendError(stream, sessionID, candidateRunID, 0, "STORE_UNAVAILABLE", "运行存储返回空请求")
+		}
+		if existing.SessionID != sessionID || existing.AgentID != req.GetAgentId() {
+			return s.sendError(stream, sessionID, existing.ID, 0, "REQUEST_CONFLICT", "request_id 已绑定其他会话或 Agent")
+		}
+		if !runstatus.Terminal(existing.Status) {
+			frozen, err := DefinitionFromSnapshot(existing.DefinitionSnapshot)
+			if err != nil {
+				return s.sendError(stream, sessionID, existing.ID, 0, "DEFINITION_INVALID", "已保存的 Agent 定义无效: "+err.Error())
+			}
+			model = frozen.Model
+		}
+	}
+	admittedModel := model
 	rlKey := ratelimit.Key{
 		User:  userKey,
 		Agent: req.GetAgentId(),
@@ -229,6 +249,9 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 			return s.sendError(stream, sessionID, runID, 0, "DEFINITION_INVALID", "已保存的 Agent 定义无效: "+err.Error())
 		}
 		model = def.Model
+		if model != admittedModel {
+			return s.sendError(stream, sessionID, runID, 0, "REQUEST_CONFLICT", "并发请求已冻结其他模型，请使用相同 request_id 重试")
+		}
 	}
 
 	// 进行中重连：先回放已持久化事件（at-least-once，允许重复）。
