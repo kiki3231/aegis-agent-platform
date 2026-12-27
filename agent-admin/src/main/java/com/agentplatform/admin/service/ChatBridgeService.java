@@ -145,7 +145,6 @@ public class ChatBridgeService {
         }
 
         final String persistSessionId = prepared.sessionId();
-        final String persistTraceId = prepared.traceId();
         final AtomicBoolean cleaned = new AtomicBoolean(false);
         Runnable cleanupAll = () -> {
             if (cleaned.compareAndSet(false, true)) releaseGate.run();
@@ -154,21 +153,18 @@ public class ChatBridgeService {
         // 单会话严格有序的异步落库链（TOOL_CALL -> TOOL_RESULT -> assistant），不阻塞 Netty event-loop
         AtomicReference<CompletableFuture<Void>> persistChain =
                 new AtomicReference<>(CompletableFuture.completedFuture(null));
-        Consumer<AgentEvent> persist = prepared.resume()
-                ? null
-                : event -> {
-                    if (event.getAgentName().isEmpty()) {
-                        if (event.getType() == AgentEvent.EventType.TOOL_CALL
-                                || event.getType() == AgentEvent.EventType.TOOL_RESULT) {
-                            persistChain.updateAndGet(prev -> prev.thenRunAsync(() ->
-                                    commandService.persistReactEvent(persistSessionId, event, persistTraceId), this::dispatchAsync)
-                                    .exceptionally(ex -> {
-                                        log.error("react_event_async_persist_failed err={}", ex.toString());
-                                        return null;
-                                    }));
-                        }
-                    }
-                };
+        Consumer<AgentEvent> persist = event -> {
+            if (event.getAgentName().isEmpty()
+                    && (event.getType() == AgentEvent.EventType.TOOL_CALL
+                    || event.getType() == AgentEvent.EventType.TOOL_RESULT)) {
+                persistChain.updateAndGet(prev -> prev.thenRunAsync(() ->
+                        commandService.persistReactEvent(prepared, event), this::dispatchAsync)
+                        .exceptionally(ex -> {
+                            log.error("react_event_async_persist_failed err={}", ex.toString());
+                            return null;
+                        }));
+            }
+        };
 
         try {
             if (cancellableContext.isCancelled()) {

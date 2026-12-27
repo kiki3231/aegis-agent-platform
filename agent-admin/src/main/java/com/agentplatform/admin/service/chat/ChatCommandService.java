@@ -31,6 +31,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.HashMap;
+import java.util.Comparator;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -113,11 +115,11 @@ public class ChatCommandService {
             lease.checkActive();
             ensureSession(sessionId, req, version, userId, lease.admin);
             lease.checkActive();
+            String traceId = compactUuid();
             if (!isResume) {
-                saveMessage(sessionId, "user", req.getMessage(), null, null, null);
+                saveMessage(sessionId, "user", req.getMessage(), null, null, traceId);
             }
 
-            String traceId = compactUuid();
             String requestId = (req.getRequestId() == null || req.getRequestId().isBlank())
                     ? compactUuid()
                     : req.getRequestId();
@@ -158,6 +160,7 @@ public class ChatCommandService {
             throw new IllegalArgumentException("request_id is required for completion persistence");
         }
         String completionKey = "request:" + requestId;
+        String completionTrace = prepared.traceId();
         var stored = messageRepo.findCompletedAnswer(prepared.sessionId(), prepared.request().getAgentId(), requestId);
         if (stored.isPresent()) {
             try {
@@ -165,35 +168,65 @@ public class ChatCommandService {
                 String runId = completion.path("run_id").asText();
                 if (runId.isBlank()) throw new IllegalStateException("completed run has no id");
                 completionKey = "run:" + runId;
+                if (!completion.path("trace_id").asText("").isBlank()) completionTrace = completion.path("trace_id").asText();
                 answer = completion.path("final_answer").asText("");
+                materializeCompletedToolEvents(prepared);
             } catch (java.io.IOException e) {
                 throw new IllegalStateException("invalid persisted completion", e);
             }
         }
         if (answer != null && !answer.isBlank()) {
-            messageRepo.insertAssistantIfAbsent(prepared.sessionId(), answer, prepared.traceId(), completionKey);
+            messageRepo.insertAssistantIfAbsent(prepared.sessionId(), answer, completionTrace, completionKey);
         }
         return stored.isPresent();
     }
 
-    /**
-     * 将 ReAct 中间事件落 messages 表，供后续轮次 {@link #buildHistory} 回放。
-     * 续传路径不应调用（事件会重放，避免重复行）。
-     */
     public void persistReactEvent(String sessionId, AgentEvent event, String traceId) {
+        persistReactEvent(sessionId, event, traceId, null);
+    }
+
+    public void persistReactEvent(PreparedChat prepared, AgentEvent event) {
+        persistReactEvent(prepared.sessionId(), event, prepared.traceId(), prepared.request().getRequestId());
+    }
+
+    private void persistReactEvent(String sessionId, AgentEvent event, String traceId, String requestId) {
         if (sessionId == null || sessionId.isBlank() || event == null) {
             return;
         }
+        if (!event.getAgentName().isEmpty()) return;
         try {
+            String eventKey = eventKey(event, requestId);
             switch (event.getType()) {
-                case TOOL_CALL -> persistToolCall(sessionId, event.getData(), traceId);
-                case TOOL_RESULT -> persistToolResult(sessionId, event.getData(), traceId);
+                case TOOL_CALL -> persistToolCall(sessionId, event.getData(), traceId, eventKey);
+                case TOOL_RESULT -> persistToolResult(sessionId, event.getData(), traceId, eventKey);
                 default -> {
                     // thought / token / confirm / done / error 不作为 history 中间轮次
                 }
             }
         } catch (Exception e) {
-            log.error("react_event_persist_failed type={} err={}", event.getType(), e.toString());
+            throw new IllegalStateException("react event persistence failed for " + event.getType(), e);
+        }
+    }
+
+    private static String eventKey(AgentEvent event, String requestId) {
+        if (event.getEventSeq() <= 0) return null;
+        String source = event.getRunId();
+        if (source.isBlank() && requestId != null && !requestId.isBlank()) source = "request:" + requestId;
+        return source.isBlank() ? null : "event:" + source + ":" + event.getEventSeq();
+    }
+
+    private void materializeCompletedToolEvents(PreparedChat prepared) throws java.io.IOException {
+        for (String encoded : messageRepo.findCompletedToolEvents(prepared.sessionId(),
+                prepared.request().getAgentId(), prepared.request().getRequestId())) {
+            JsonNode stored = mapper.readTree(encoded);
+            var event = AgentEvent.newBuilder().setRunId(stored.path("run_id").asText())
+                    .setEventSeq(stored.path("event_seq").asLong())
+                    .setType("tool_call".equals(stored.path("event_type").asText())
+                            ? AgentEvent.EventType.TOOL_CALL : AgentEvent.EventType.TOOL_RESULT)
+                    .setData(stored.path("data").toString()).build();
+            String trace = stored.path("trace_id").asText("");
+            persistReactEvent(prepared.sessionId(), event, trace.isBlank() ? prepared.traceId() : trace,
+                    prepared.request().getRequestId());
         }
     }
 
@@ -302,7 +335,7 @@ public class ChatCommandService {
 
     List<HistoryMessage> buildHistory(String sessionId) {
         List<HistoryMessage> out = new ArrayList<>();
-        for (MessageEntity m : messageRepo.findBySessionIdOrderByIdAsc(sessionId)) {
+        for (MessageEntity m : orderedMessages(messageRepo.findBySessionIdOrderByIdAsc(sessionId))) {
             if (!("user".equals(m.getRole()) || "assistant".equals(m.getRole()) || "tool".equals(m.getRole()))) {
                 continue;
             }
@@ -318,6 +351,57 @@ public class ChatCommandService {
             out.remove(out.size() - 1);
         }
         return out;
+    }
+
+    private static List<MessageEntity> orderedMessages(List<MessageEntity> messages) {
+        Map<String, Integer> anchors = new HashMap<>();
+        Map<String, String> traceRuns = new HashMap<>();
+        var ambiguousTraces = new java.util.HashSet<String>();
+        for (var message : messages) {
+            String run = historyRun(message.getCompletionKey());
+            String trace = message.getTraceId();
+            if (run != null && trace != null && !trace.isBlank()) {
+                String previous = traceRuns.putIfAbsent(trace, run);
+                if (previous != null && !previous.equals(run)) ambiguousTraces.add(trace);
+            }
+        }
+        ambiguousTraces.forEach(traceRuns::remove);
+        Map<MessageEntity, Integer> positions = new java.util.IdentityHashMap<>();
+        for (int i = 0; i < messages.size(); i++) {
+            var message = messages.get(i);
+            positions.put(message, i);
+            String run = historyRun(message, traceRuns);
+            if (run != null) anchors.putIfAbsent(run, i);
+        }
+        var ordered = new ArrayList<>(messages);
+        ordered.sort(Comparator.<MessageEntity>comparingInt(message -> {
+            String run = historyRun(message, traceRuns);
+            return run == null ? positions.get(message) : anchors.get(run);
+        }).thenComparingLong(message -> "user".equals(message.getRole()) ? 0 : historySeq(message.getCompletionKey()))
+                .thenComparingInt(positions::get));
+        return ordered;
+    }
+
+    private static String historyRun(MessageEntity message, Map<String, String> traceRuns) {
+        String run = historyRun(message.getCompletionKey());
+        if (run != null) return run;
+        return "user".equals(message.getRole()) ? traceRuns.get(message.getTraceId()) : null;
+    }
+
+    private static String historyRun(String key) {
+        if (key == null) return null;
+        if (key.startsWith("run:")) return key.substring(4);
+        if (key.startsWith("request:")) return key;
+        if (key.startsWith("event:") && historySeq(key) != Long.MAX_VALUE) return key.substring(6, key.lastIndexOf(':'));
+        return null;
+    }
+
+    private static long historySeq(String key) {
+        if (key != null && key.startsWith("event:")) {
+            try { return Long.parseLong(key.substring(key.lastIndexOf(':') + 1)); }
+            catch (NumberFormatException ignored) { }
+        }
+        return Long.MAX_VALUE;
     }
 
     private HistoryMessage toHistoryMessage(MessageEntity m) {
@@ -372,13 +456,12 @@ public class ChatCommandService {
         return null;
     }
 
-    private void persistToolCall(String sessionId, String data, String traceId) throws Exception {
+    private void persistToolCall(String sessionId, String data, String traceId, String eventKey) throws Exception {
         JsonNode payload = mapper.readTree(data != null ? data : "{}");
         String callId = text(payload, "call_id");
         String tool = text(payload, "tool");
         if (callId == null || callId.isBlank() || tool == null || tool.isBlank()) {
-            log.warn("tool_call_event_missing_fields");
-            return;
+            throw new IllegalArgumentException("tool call event requires call_id and tool");
         }
         String args = argumentsAsJsonString(payload.get("arguments"));
         Map<String, Object> fn = new LinkedHashMap<>();
@@ -388,22 +471,27 @@ public class ChatCommandService {
         call.put("id", callId);
         call.put("type", "function");
         call.put("function", fn);
-        saveMessage(sessionId, "assistant", "", mapper.writeValueAsString(List.of(call)), null, traceId);
+        saveEventMessage(sessionId, "assistant", "", mapper.writeValueAsString(List.of(call)), null, traceId, eventKey);
     }
 
-    private void persistToolResult(String sessionId, String data, String traceId) throws Exception {
+    private void persistToolResult(String sessionId, String data, String traceId, String eventKey) throws Exception {
         JsonNode payload = mapper.readTree(data != null ? data : "{}");
         String callId = text(payload, "call_id");
         if (callId == null || callId.isBlank()) {
-            log.warn("tool_result_event_missing_call_id");
-            return;
+            throw new IllegalArgumentException("tool result event requires call_id");
         }
         String content = "";
         if (payload.has("result") && !payload.get("result").isNull()) {
             JsonNode result = payload.get("result");
             content = result.isTextual() ? result.asText() : result.toString();
         }
-        saveMessage(sessionId, "tool", content, null, data, traceId);
+        saveEventMessage(sessionId, "tool", content, null, data, traceId, eventKey);
+    }
+
+    private void saveEventMessage(String sessionId, String role, String content, String toolCalls,
+                                  String toolResults, String traceId, String eventKey) {
+        if (eventKey == null) saveMessage(sessionId, role, content, toolCalls, toolResults, traceId);
+        else messageRepo.insertEventIfAbsent(sessionId, role, content, toolCalls, toolResults, traceId, eventKey);
     }
 
     private String argumentsAsJsonString(JsonNode arguments) throws Exception {

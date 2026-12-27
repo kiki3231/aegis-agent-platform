@@ -307,6 +307,139 @@ class ChatTranscriptPostgresIT {
         assertTrue(transcript(session).stream().noneMatch(m -> m.getContent().contains("worker")));
     }
 
+    @Test
+    void legacyToolIdentityMigrationPreservesRowsAndAvoidsDuplicateRecovery() throws Exception {
+        String session = session();
+        String request = session();
+        seedDone(session, request, "1", "SUCCEEDED", "answer");
+        String run = runId(request);
+        var call = toolEvent(run, 1, true, "legacy-call", "result");
+        seedEvent(run, call);
+        seedEvent(run, toolEvent(run, 2, false, "legacy-call", "result"));
+        seedEvent(run, toolEvent(run, 3, true, "legacy-second", "second"));
+        seedEvent(run, toolEvent(run, 4, false, "legacy-second", "second"));
+        saveUser(session, "question");
+        var commands = commands();
+        commands.persistReactEvent(session, call.toBuilder().clearRunId().clearEventSeq().build(), request);
+        messages.insertAssistantIfAbsent(session, "answer", request, "run:" + run);
+        long legacyId = transcript(session).get(1).getId();
+        String migration = Files.readString(Path.of(System.getProperty("basedir"), "..", "data", "migrations", "008_tool_event_materialization.sql"));
+
+        execute(migration);
+        execute(migration);
+
+        assertEquals(3, transcript(session).size());
+        assertNull(transcript(session).get(0).getTraceId());
+        assertEquals("event:" + run + ":1", messages.findById(legacyId).orElseThrow().getCompletionKey());
+        commands.saveCompletedAssistant(prepared(session, request), "");
+        commands.saveCompletedAssistant(prepared(session, request), "");
+        assertHistory(commands, session, List.of("user", "assistant", "tool", "assistant", "tool", "assistant"));
+        assertEquals(6, transcript(session).size());
+        assertTrue(transcript(session).stream().anyMatch(m -> m.getId() == legacyId));
+    }
+
+    @Test
+    void toolIdentityMigrationPreservesDuplicateAndAmbiguousLegacyRows() throws Exception {
+        String session = session();
+        String request = session();
+        seedDone(session, request, "1", "SUCCEEDED", "answer");
+        String run = runId(request);
+        var unique = toolEvent(run, 1, true, "unique-call", "result");
+        var ambiguous = toolEvent(run, 3, true, "reused-call", "result");
+        seedEvent(run, unique);
+        seedEvent(run, ambiguous);
+        seedEvent(run, ambiguous.toBuilder().setEventSeq(5).build());
+        var commands = commands();
+        var legacyUnique = unique.toBuilder().clearRunId().clearEventSeq().build();
+        commands.persistReactEvent(session, legacyUnique, request);
+        commands.persistReactEvent(session, legacyUnique, request);
+        commands.persistReactEvent(session, ambiguous.toBuilder().clearRunId().clearEventSeq().build(), request);
+        commands.persistReactEvent(session, legacyUnique, "random-resume-trace");
+        var ids = transcript(session).stream().map(MessageEntity::getId).toList();
+        String migration = Files.readString(Path.of(System.getProperty("basedir"), "..", "data", "migrations", "008_tool_event_materialization.sql"));
+
+        execute(migration);
+        execute(migration);
+
+        var preserved = transcript(session);
+        assertEquals(ids, preserved.stream().map(MessageEntity::getId).toList());
+        assertEquals(1, preserved.stream().filter(m -> m.getCompletionKey() != null).count());
+        assertEquals("event:" + run + ":1", preserved.get(0).getCompletionKey());
+        assertTrue(preserved.subList(1, 4).stream().allMatch(m -> m.getCompletionKey() == null));
+        assertEquals(4, preserved.stream().filter(m -> m.getToolCalls() != null).count());
+    }
+
+    @Test
+    void repeatedCallIdsInDifferentRunsKeepTheirOwnEventsAndTurnOrder() throws Exception {
+        String session = session();
+        var commands = commands();
+        for (int turn = 1; turn <= 2; turn++) {
+            String request = session();
+            seedDone(session, request, "1", "SUCCEEDED", "answer " + turn);
+            String run = runId(request);
+            saveUser(session, "question " + turn);
+            seedEvent(run, toolEvent(run, 1, true, "reused-call", "result " + turn));
+            seedEvent(run, toolEvent(run, 2, false, "reused-call", "result " + turn));
+            commands.saveCompletedAssistant(prepared(session, request), "");
+        }
+        var history = assertHistory(commands, session,
+                List.of("user", "assistant", "tool", "assistant", "user", "assistant", "tool", "assistant"));
+        assertEquals("result 1", history.get(2).getContent());
+        assertEquals("result 2", history.get(6).getContent());
+        assertEquals(8, transcript(session).size());
+    }
+
+    @Test
+    void toolCompensationRequiresTheAuthorizedSessionAgentAndSucceededRun() throws Exception {
+        String session = session();
+        String request = session();
+        seedDone(session, request, "1", "SUCCEEDED", "answer");
+        String run = runId(request);
+        seedEvent(run, toolEvent(run, 1, true, "private-call", "private"));
+        seedEvent(run, toolEvent(run, 2, false, "private-call", "private"));
+        assertTrue(messages.findCompletedToolEvents(session(), "1", request).isEmpty());
+        assertTrue(messages.findCompletedToolEvents(session, "2", request).isEmpty());
+        assertTrue(messages.findCompletedToolEvents(session, "1", session()).isEmpty());
+        execute("UPDATE agent_runs SET status='FAILED' WHERE id='" + run + "'");
+        assertTrue(messages.findCompletedToolEvents(session, "1", request).isEmpty());
+        assertEquals(0, transcript(session).size());
+    }
+
+    @Test
+    void whollyMissedTurnIsAnchoredToItsOriginalUserBeforeALaterQuestion() throws Exception {
+        String session = session();
+        String request = session();
+        seedDone(session, request, "1", "SUCCEEDED", "answer");
+        String run = runId(request);
+        var question = new MessageEntity();
+        question.setSessionId(session); question.setRole("user"); question.setContent("original question"); question.setTraceId(request);
+        messages.save(question);
+        saveUser(session, "later question");
+        seedEvent(run, toolEvent(run, 1, true, "missed-call", "result"));
+        seedEvent(run, toolEvent(run, 2, false, "missed-call", "result"));
+        var resume = new ChatCommandService.PreparedChat(session, "key", "token", "unrelated-resume-trace", true,
+                AgentRequest.newBuilder().setSessionId(session).setAgentId("1").setRequestId(request).setResumeFromSeq(10).build());
+        var commands = commands();
+
+        commands.saveCompletedAssistant(resume, "");
+
+        var history = assertHistory(commands, session, List.of("user", "assistant", "tool", "assistant"));
+        assertEquals("original question", history.get(0).getContent());
+        assertEquals(5, transcript(session).size());
+    }
+
+    @Test
+    void malformedAuthoritativeToolHistoryCannotBeReportedAsMaterialized() throws Exception {
+        String session = session();
+        String request = session();
+        seedDone(session, request, "1", "SUCCEEDED", "answer");
+        String run = runId(request);
+        seedEvent(run, AgentEvent.newBuilder().setRunId(run).setEventSeq(1)
+                .setType(AgentEvent.EventType.TOOL_CALL).setData("{\"tool\":\"lookup\"}").build());
+        assertThrows(IllegalStateException.class, () -> commands().saveCompletedAssistant(prepared(session, request), ""));
+        assertTrue(transcript(session).isEmpty());
+    }
+
     private ChatCommandService commands() {
         return new ChatCommandService(null, messages, null, null, new ObjectMapper(), 120, mock(ScheduledExecutorService.class));
     }
