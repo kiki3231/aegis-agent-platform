@@ -6,6 +6,10 @@ import com.agentplatform.admin.controller.KnowledgeBaseController;
 import com.agentplatform.admin.controller.McpServerController;
 import com.agentplatform.admin.controller.ToolController;
 import com.agentplatform.admin.service.AgentService;
+import com.agentplatform.admin.entity.SessionEntity;
+import com.agentplatform.admin.repository.SessionRepository;
+import org.junit.jupiter.api.BeforeEach;
+import java.util.Optional;
 import com.agentplatform.admin.service.ChatBridgeService;
 import com.agentplatform.admin.service.McpServerService;
 import com.agentplatform.admin.service.ToolRegistryService;
@@ -43,6 +47,15 @@ class SecurityFilterChainTest {
     @MockBean KnowledgeIngestService knowledge;
     @MockBean ChatBridgeService chat;
     @MockBean ChatGrpcClient grpc;
+    @MockBean SessionRepository sessions;
+
+    @BeforeEach
+    void ownedSession() {
+        SessionEntity session = new SessionEntity();
+        session.setId("s");
+        session.setUserId("developer");
+        when(sessions.findById("s")).thenReturn(Optional.of(session));
+    }
 
     @Test
     void unauthenticatedApiRequestReturns401() throws Exception {
@@ -129,6 +142,7 @@ class SecurityFilterChainTest {
             case "DELETE" -> delete(parts[1]);
             default -> post(parts[1]);
         };
-        return request.contentType(MediaType.APPLICATION_JSON).content("{}");
+        return request.contentType(MediaType.APPLICATION_JSON).content(parts[1].equals("/api/v1/chat/confirm")
+                ? "{\"sessionId\":\"s\",\"callId\":\"c\"}" : "{}");
     }
 }
