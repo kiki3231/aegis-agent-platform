@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -208,5 +209,54 @@ func TestStoreRollsBackAllEmbeddingsWhenAnyChunkIsStale(t *testing.T) {
 	}
 	if len(need) != 1 {
 		t.Fatalf("partial embeddings committed, unembedded chunks=%d", len(need))
+	}
+}
+
+func TestStoreSerializesConcurrentFirstDocumentVersions(t *testing.T) {
+	st, ctx := integrationStore(t)
+	if _, err := st.Pool().Exec(ctx, `
+		CREATE FUNCTION pause_document_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN PERFORM pg_sleep(0.1); RETURN NEW; END $$;
+		CREATE TRIGGER pause_document_insert BEFORE INSERT ON kb_documents
+		FOR EACH ROW EXECUTE FUNCTION pause_document_insert()`); err != nil {
+		t.Fatal(err)
+	}
+	const workers = 8
+	var group sync.WaitGroup
+	start := make(chan struct{})
+	errors := make(chan error, workers)
+	for i := range workers {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			<-start
+			content := fmt.Sprintf("version %d", i)
+			msg := &message.DocIngest{MessageID: fmt.Sprintf("concurrent-%d", i), KBID: 9876, ExternalID: "concurrent", Title: content, ContentType: "markdown", Content: content}
+			raw, err := json.Marshal(msg)
+			if err != nil {
+				errors <- err
+				return
+			}
+			_, _, err = st.ProcessMarkdown(ctx, "doc.ingest", raw, msg, []chunk.Chunk{{Index: 0, Content: content}}, 1200)
+			errors <- err
+		}()
+	}
+	close(start)
+	group.Wait()
+	close(errors)
+	for err := range errors {
+		if err != nil {
+			t.Errorf("concurrent document version failed: %v", err)
+		}
+	}
+	var docs, chunks, inbox int
+	if err := st.Pool().QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM kb_documents WHERE external_id='concurrent'),
+		(SELECT count(*) FROM kb_chunks),
+		(SELECT count(*) FROM ingest_inbox WHERE status='DONE')`).Scan(&docs, &chunks, &inbox); err != nil {
+		t.Fatal(err)
+	}
+	if docs != 1 || chunks != 1 || inbox != workers {
+		t.Fatalf("documents=%d chunks=%d completed messages=%d, want 1/1/%d", docs, chunks, inbox, workers)
 	}
 }
