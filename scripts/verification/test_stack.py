@@ -76,6 +76,79 @@ class StackContractTests(unittest.TestCase):
                 self.assertEqual(binding["type"], "bind")
                 self.assertTrue(binding["read_only"])
 
+    def test_go_runtime_services_use_supported_alpine(self):
+        for service in ("engine_a", "engine_b", "ingest", "mcp"):
+            self.assertEqual(stack.IMAGES[service], "alpine:3.24")
+
+    def test_cached_images_are_inspected_without_pull_and_deduplicated(self):
+        details = [{"Id": "sha256:verified", "RepoDigests": ["alpine@sha256:digest"], "RepoTags": ["alpine:3.24"]}]
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(stack, "run", side_effect=["cached-id", json.dumps(details)]) as execute:
+            report = stack.prepare_images(Path(directory), ["alpine:3.24", "alpine:3.24"])
+            self.assertTrue(report["complete"])
+            self.assertEqual(len(report["images"]), 1)
+            self.assertEqual(report["images"][0]["image_id"], "sha256:verified")
+            self.assertEqual(report["images"][0]["repo_digests"], ["alpine@sha256:digest"])
+            self.assertEqual(execute.call_count, 2)
+            self.assertEqual(execute.call_args_list[0].args, ("docker", "image", "ls", "--quiet", "--filter", "reference=alpine:3.24"))
+            self.assertTrue(all(command["passed"] for command in report["commands"]))
+
+    def test_missing_image_is_pulled_once_before_inspection(self):
+        details = [{"Id": "sha256:pulled", "RepoDigests": ["alpine@sha256:digest"]}]
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(stack, "run", side_effect=["", "download completed", json.dumps(details)]) as execute:
+            report = stack.prepare_images(Path(directory), ["alpine:3.24"])
+            self.assertFalse(report["images"][0]["cached"])
+            self.assertEqual(execute.call_args_list[1].args, ("docker", "image", "pull", "alpine:3.24"))
+            self.assertLessEqual(execute.call_args_list[1].kwargs["timeout"], 120)
+            self.assertEqual(report["commands"][1]["output"], "download completed")
+
+    def test_registry_failure_is_recorded_and_propagated(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(stack, "run", side_effect=["", RuntimeError("registry unavailable")]):
+            with self.assertRaisesRegex(RuntimeError, "registry unavailable"):
+                stack.prepare_images(Path(directory), ["alpine:3.24"])
+            saved = json.loads((Path(directory) / "images-preparation.json").read_text(encoding="utf-8"))
+            self.assertFalse(saved["complete"])
+            self.assertFalse(saved["commands"][-1]["passed"])
+            self.assertIn("registry unavailable", saved["error"])
+
+    def test_empty_inspection_result_is_a_failure(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(stack, "run", side_effect=["cached", "[]"]):
+            with self.assertRaisesRegex(ValueError, "unambiguous identity"):
+                stack.prepare_images(Path(directory), ["alpine:3.24"])
+            saved = json.loads((Path(directory) / "images-preparation.json").read_text(encoding="utf-8"))
+            self.assertFalse(saved["complete"])
+            self.assertEqual(saved["images"], [])
+
+    def test_image_preparation_total_deadline_is_bounded(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(stack.time, "monotonic", side_effect=[0, 601]), mock.patch.object(stack, "run") as execute:
+            with self.assertRaisesRegex(RuntimeError, "600s deadline"):
+                stack.prepare_images(Path(directory), ["alpine:3.24"])
+            execute.assert_not_called()
+
+    def test_daemon_list_or_inspection_failure_does_not_become_a_cache_miss(self):
+        for outcomes, commands in (([RuntimeError("daemon down")], 1), (["cached", RuntimeError("inspect failed")], 2)):
+            with self.subTest(outcomes=str(outcomes)), tempfile.TemporaryDirectory() as directory, mock.patch.object(stack, "run", side_effect=outcomes) as execute:
+                with self.assertRaises(RuntimeError):
+                    stack.prepare_images(Path(directory), ["alpine:3.24"])
+                self.assertEqual(execute.call_count, commands)
+                self.assertFalse(any(call.args[:3] == ("docker", "image", "pull") for call in execute.call_args_list))
+
+    def test_image_preparation_fails_before_resource_state_and_without_fake_cleanup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            binaries = Path(directory) / "bin"
+            binaries.mkdir()
+            for name in ("engine", "ingest", "mcp-demo", "admin.jar"):
+                (binaries / name).write_bytes(b"verified")
+            state = Path(directory) / "state.json"
+            with mock.patch.object(stack, "binary_manifest"), mock.patch.object(stack, "run", return_value="commit") as execute, mock.patch.object(stack, "prepare_images", side_effect=RuntimeError("image unavailable")) as prepare, mock.patch.object(stack, "capture") as capture, mock.patch.object(stack, "cleanup") as cleanup:
+                with self.assertRaisesRegex(RuntimeError, "image unavailable"):
+                    stack.launch(state, binaries)
+                prepare.assert_called_once_with(state.parent)
+                self.assertFalse(state.exists())
+                self.assertFalse((state.parent / "compose.json").exists())
+                self.assertEqual(execute.call_count, 1)
+                capture.assert_not_called()
+                cleanup.assert_not_called()
+
     def test_observed_wildcard_port_is_refused(self):
         state = self.state()
         state["ports"] = {}
@@ -147,7 +220,7 @@ class StackContractTests(unittest.TestCase):
                 raise RuntimeError("capture unavailable")
             def cleanup(state, path):
                 actions.append("cleanup")
-            with mock.patch.object(stack, "binary_manifest"), mock.patch.object(stack, "run", side_effect=["commit", RuntimeError("compose failed")]), mock.patch.object(stack, "capture", side_effect=capture), mock.patch.object(stack, "cleanup", side_effect=cleanup):
+            with mock.patch.object(stack, "binary_manifest"), mock.patch.object(stack, "prepare_images"), mock.patch.object(stack, "run", side_effect=["commit", RuntimeError("compose failed")]), mock.patch.object(stack, "capture", side_effect=capture), mock.patch.object(stack, "cleanup", side_effect=cleanup):
                 with self.assertRaisesRegex(RuntimeError, "Launch failed"):
                     stack.launch(state_path, binaries)
             self.assertEqual(actions, ["capture", "cleanup"])

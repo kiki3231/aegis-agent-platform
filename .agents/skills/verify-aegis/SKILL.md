@@ -21,6 +21,8 @@ $state = Join-Path $evidence 'state.json'
 
 启动器执行锁定依赖安装、Console 测试及构建、Admin verify，并构建 Linux Engine、ingest 和 MCP 示例。每次创建独立网络、随机端口和带 `aegis.verify.id` 标签的十个容器。PostgreSQL 从空 tmpfs 初始化完整 schema，Admin 提供隔离的 admin、developer、viewer 开发账号，密码与用户名相同。
 
+创建容器及网络前会按精确标签检查本地镜像，仅拉取缺失镜像。镜像准备总期限为 600 秒，单次拉取最多 120 秒，daemon、registry 或 inspect 失败直接终止，不会伪报尚未创建资源的清理结果。`images-preparation.json` 记录每条命令及结果、镜像 ID 和 RepoDigests。已有缓存保持原样，Compose 随后的启动使用 `--pull never`。Go 服务使用 Alpine 3.24 运行时。
+
 启动成功必须生成 `state.json`，且 Doctor 全部通过。仅有 PostgreSQL 进程存活不足以认定可用。状态文件中的 `urls.admin` 是本轮浏览器入口。两个 Engine 共用本轮独立依赖，Admin 连接 engine-a，engine-b 执行接管恢复。
 
 外部模型边界使用 `provider_fixture.py` 的 OpenAI 兼容 HTTP 服务，应用自身的 HTTP 客户端、SSE 解析、ReAct、工具与持久化路径保持真实。Embedding 使用明确的 mock 模式。本验收不证明真实模型质量、外部 Embedding 质量或生产容量。
