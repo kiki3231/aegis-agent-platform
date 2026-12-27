@@ -19,6 +19,10 @@ func lockDocument(ctx context.Context, tx pgx.Tx, docID int64) error {
 	return nil
 }
 
+func (s *Store) ValidateEmbeddingDimensions(ctx context.Context, dimensions int) error {
+	return nil
+}
+
 // ChunksNeedingEmbed 返回尚未写入 embedding 的切片（按 chunk_index 排序）。
 func (s *Store) ChunksNeedingEmbed(ctx context.Context, docID int64) ([]chunk.Chunk, error) {
 	rows, err := s.pool.Query(ctx, `

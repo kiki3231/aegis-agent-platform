@@ -309,3 +309,24 @@ func TestStoreWritesMultipleEmbeddingsByChunkIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestStoreValidatesEmbeddingDimensionsAgainstSchema(t *testing.T) {
+	st, ctx := integrationStore(t)
+	if err := st.ValidateEmbeddingDimensions(ctx, 1536); err != nil {
+		t.Fatalf("default schema rejected matching dimensions: %v", err)
+	}
+	for _, dimensions := range []int{8, 0, -1} {
+		if err := st.ValidateEmbeddingDimensions(ctx, dimensions); err == nil {
+			t.Errorf("accepted incompatible dimensions=%d for vector(1536)", dimensions)
+		}
+	}
+	if _, err := st.Pool().Exec(ctx, "ALTER TABLE kb_chunks ALTER COLUMN embedding TYPE vector(3)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ValidateEmbeddingDimensions(ctx, 3); err != nil {
+		t.Fatalf("custom schema rejected matching dimensions: %v", err)
+	}
+	if err := st.ValidateEmbeddingDimensions(ctx, 1536); err == nil {
+		t.Fatal("accepted default dimensions against custom vector(3) schema")
+	}
+}
