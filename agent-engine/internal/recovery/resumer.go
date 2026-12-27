@@ -75,12 +75,13 @@ func (r *Resumer) resumeOwned(ctx context.Context, run *runstore.Run, leaseHandl
 		return err
 	}
 
-	var resumeState *planner.ResumeState
-	if cp, err := r.Runs.LatestCheckpoint(ctx, run.ID); err == nil {
-		if rs, decErr := planner.DecodeResumeState(cp.Kind, cp.Payload); decErr == nil {
-			resumeState = rs
-			slog.Info("recovery_checkpoint_loaded", "run_id", run.ID, "kind", cp.Kind, "seq", cp.CheckpointSeq)
+	resumeState, err := planner.LoadResumeState(ctx, r.Runs, run.ID)
+	if err != nil {
+		metrics.RecoveryResumed.WithLabelValues("error").Inc()
+		if errors.Is(err, planner.ErrInvalidCheckpoint) {
+			_ = r.failRun(ctx, owner, "CHECKPOINT_INVALID", err.Error())
 		}
+		return err
 	}
 
 	latest, err := r.Runs.GetByID(ctx, run.ID)

@@ -21,6 +21,31 @@ type CheckpointSink interface {
 // CheckpointSinkFunc 函数适配。
 type CheckpointSinkFunc func(ctx context.Context, kind string, payload []byte) error
 
+var ErrInvalidCheckpoint = errors.New("invalid checkpoint")
+
+// LoadResumeState distinguishes an absent checkpoint from an unreadable one.
+// Starting over after a read or decode failure could repeat external effects.
+func LoadResumeState(ctx context.Context, store interface {
+	LatestCheckpoint(context.Context, string) (*runstore.Checkpoint, error)
+}, runID string) (*ResumeState, error) {
+	cp, err := store.LatestCheckpoint(ctx, runID)
+	if errors.Is(err, runstore.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load checkpoint: %w", err)
+	}
+	if cp == nil {
+		return nil, fmt.Errorf("%w: empty checkpoint result", ErrInvalidCheckpoint)
+	}
+	state, err := DecodeResumeState(cp.Kind, cp.Payload)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidCheckpoint, err)
+	}
+	slog.Info("checkpoint_loaded", "run_id", runID, "kind", cp.Kind, "seq", cp.CheckpointSeq)
+	return state, nil
+}
+
 func (f CheckpointSinkFunc) Save(ctx context.Context, kind string, payload []byte) error {
 	return f(ctx, kind, payload)
 }
@@ -91,9 +116,7 @@ func DecodeResumeState(kind string, payload []byte) (*ResumeState, error) {
 	case runstore.CheckpointPostTool:
 		rs.NextIteration = p.Iteration + 1
 	default:
-		if rs.NextIteration < 1 {
-			rs.NextIteration = 1
-		}
+		return nil, fmt.Errorf("unsupported checkpoint kind %q", kind)
 	}
 	return rs, nil
 }

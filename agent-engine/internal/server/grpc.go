@@ -280,11 +280,14 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 				from = runstatus.Recovering
 			}
 		}
-		if cp, err := s.runs.LatestCheckpoint(ctx, runID); err == nil {
-			if rs, decErr := planner.DecodeResumeState(cp.Kind, cp.Payload); decErr == nil {
-				resumeState = rs
-				slog.Info("checkpoint_loaded", "run_id", runID, "kind", cp.Kind, "seq", cp.CheckpointSeq)
+		resumeState, err = planner.LoadResumeState(runExecCtx, s.runs, runID)
+		if err != nil {
+			code := "CHECKPOINT_READ_FAILED"
+			if errors.Is(err, planner.ErrInvalidCheckpoint) {
+				code = "CHECKPOINT_INVALID"
+				_ = s.owned.UpdateStatusOwned(runExecCtx, owner, from, runstatus.Failed, code, err.Error())
 			}
+			return s.sendError(stream, sessionID, runID, run.LastEventSeq, code, err.Error())
 		}
 		if from == runstatus.Recovering {
 			if err := s.owned.UpdateStatusOwned(runExecCtx, owner, runstatus.Recovering, runstatus.Running, "", ""); err != nil {
