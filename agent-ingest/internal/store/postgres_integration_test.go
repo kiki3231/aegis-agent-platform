@@ -97,7 +97,7 @@ func TestStoreRejectsStaleChunkEmbeddings(t *testing.T) {
 	if newerDocID != docID {
 		t.Fatalf("document ID changed: %d != %d", newerDocID, docID)
 	}
-	if err := st.WriteEmbeddings(ctx, docID, map[int][]float32{oldChunks[0].Index: testVector()}); err == nil {
+	if err := st.WriteEmbeddings(ctx, docID, map[int64][]float32{oldChunks[0].ID: testVector()}); err == nil {
 		t.Fatal("stale embedding write succeeded after document replacement")
 	}
 	var content string
@@ -113,7 +113,7 @@ func TestStoreRejectsStaleChunkEmbeddings(t *testing.T) {
 func TestStoreCannotCompleteUnembeddedDocument(t *testing.T) {
 	st, ctx := integrationStore(t)
 	_, docID := processVersion(t, ctx, st, "pending", "content")
-	if err := st.MarkDocumentDone(ctx, docID); err == nil {
+	if err := st.CompleteDocument(ctx, docID); err == nil {
 		t.Fatal("unembedded document marked done")
 	}
 	var status, outboxStatus string
@@ -144,5 +144,69 @@ func TestStoreDuplicateMessageKeepsChunksAndOutbox(t *testing.T) {
 	}
 	if chunks != 1 || outbox != 1 {
 		t.Fatalf("chunks=%d outbox=%d, want one each", chunks, outbox)
+	}
+}
+
+func TestStoreCompletesDocumentAndOutboxAtomically(t *testing.T) {
+	st, ctx := integrationStore(t)
+	_, docID := processVersion(t, ctx, st, "atomic", "content")
+	chunks, err := st.ChunksNeedingEmbed(ctx, docID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.WriteEmbeddings(ctx, docID, map[int64][]float32{chunks[0].ID: testVector()}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = st.Pool().Exec(ctx, `
+		CREATE FUNCTION reject_completion() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN RAISE EXCEPTION 'simulated outbox write failure'; END $$;
+		CREATE TRIGGER reject_completion BEFORE UPDATE ON outbox_events
+		FOR EACH ROW EXECUTE FUNCTION reject_completion()`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CompleteDocument(ctx, docID); err == nil {
+		t.Fatal("completion succeeded despite failed outbox write")
+	}
+	var status string
+	if err := st.Pool().QueryRow(ctx, "SELECT status FROM kb_documents WHERE id=$1", docID).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "chunked" {
+		t.Fatalf("document status=%s after rollback, want chunked", status)
+	}
+	if _, err := st.Pool().Exec(ctx, "DROP TRIGGER reject_completion ON outbox_events"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := st.CompleteDocument(ctx, docID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var published int
+	if err := st.Pool().QueryRow(ctx, "SELECT count(*) FROM outbox_events WHERE aggregate_type='kb_document' AND status='PUBLISHED'").Scan(&published); err != nil {
+		t.Fatal(err)
+	}
+	if published != 1 {
+		t.Fatalf("published=%d, want 1", published)
+	}
+}
+
+func TestStoreRollsBackAllEmbeddingsWhenAnyChunkIsStale(t *testing.T) {
+	st, ctx := integrationStore(t)
+	_, docID := processVersion(t, ctx, st, "mixed", "content")
+	chunks, err := st.ChunksNeedingEmbed(ctx, docID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.WriteEmbeddings(ctx, docID, map[int64][]float32{chunks[0].ID: testVector(), -1: testVector()}); err == nil {
+		t.Fatal("mixed stale batch accepted")
+	}
+	need, err := st.ChunksNeedingEmbed(ctx, docID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(need) != 1 {
+		t.Fatalf("partial embeddings committed, unembedded chunks=%d", len(need))
 	}
 }
