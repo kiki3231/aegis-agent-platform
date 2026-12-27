@@ -260,3 +260,52 @@ func TestStoreSerializesConcurrentFirstDocumentVersions(t *testing.T) {
 		t.Fatalf("documents=%d chunks=%d completed messages=%d, want 1/1/%d", docs, chunks, inbox, workers)
 	}
 }
+
+func TestStoreWritesMultipleEmbeddingsByChunkIdentity(t *testing.T) {
+	st, ctx := integrationStore(t)
+	msg := &message.DocIngest{MessageID: "many-chunks", KBID: 9876, ExternalID: "many-chunks", Title: "Multiple chunks", ContentType: "markdown", Content: "one two three"}
+	raw, err := json.Marshal(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantChunks := []chunk.Chunk{{Index: 0, Content: "one"}, {Index: 1, Content: "two"}, {Index: 2, Content: "three"}}
+	_, docID, err := st.ProcessMarkdown(ctx, "doc.ingest", raw, msg, wantChunks, 1200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunks, err := st.ChunksNeedingEmbed(ctx, docID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chunks) != len(wantChunks) {
+		t.Fatalf("chunks=%d, want %d", len(chunks), len(wantChunks))
+	}
+	vectors := make(map[int64][]float32, len(chunks))
+	for i, c := range chunks {
+		if c.Index != i || c.Content != wantChunks[i].Content {
+			t.Fatalf("chunk %d=%+v, want %+v", i, c, wantChunks[i])
+		}
+		vector := make([]float32, 1536)
+		vector[i] = 1
+		vectors[c.ID] = vector
+	}
+	if err := st.WriteEmbeddings(ctx, docID, vectors); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CompleteDocument(ctx, docID); err != nil {
+		t.Fatal(err)
+	}
+	for id, vector := range vectors {
+		literal, err := vectorLiteral(vector)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var distance float64
+		if err := st.Pool().QueryRow(ctx, "SELECT embedding <-> $1::vector FROM kb_chunks WHERE id=$2", literal, id).Scan(&distance); err != nil {
+			t.Fatal(err)
+		}
+		if distance != 0 {
+			t.Fatalf("chunk %d embedding distance=%f, want 0", id, distance)
+		}
+	}
+}

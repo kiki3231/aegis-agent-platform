@@ -168,14 +168,13 @@ func replaceChunks(ctx context.Context, tx pgx.Tx, docID int64, chunks []chunk.C
 	if _, err := tx.Exec(ctx, `DELETE FROM kb_chunks WHERE doc_id = $1`, docID); err != nil {
 		return err
 	}
-	for _, c := range chunks {
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO kb_chunks (doc_id, chunk_index, content)
-			VALUES ($1, $2, $3)`, docID, c.Index, c.Content); err != nil {
-			return err
-		}
+	if len(chunks) == 0 {
+		return nil
 	}
-	return nil
+	_, err := tx.CopyFrom(ctx, pgx.Identifier{"kb_chunks"}, []string{"doc_id", "chunk_index", "content"}, pgx.CopyFromSlice(len(chunks), func(i int) ([]any, error) {
+		return []any{docID, chunks[i].Index, chunks[i].Content}, nil
+	}))
+	return err
 }
 
 func enqueueDocChunked(ctx context.Context, tx pgx.Tx, docID int64, msg *message.DocIngest, chunkCount, maxRunes int) error {
