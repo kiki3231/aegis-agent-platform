@@ -3,6 +3,8 @@ package com.agentplatform.admin.service;
 import com.agentplatform.admin.dto.ChatRequest;
 import com.agentplatform.admin.entity.AgentVersionEntity;
 import com.agentplatform.admin.entity.SessionEntity;
+import com.agentplatform.admin.entity.MessageEntity;
+import com.agentplatform.admin.grpc.AgentRequest;
 import com.agentplatform.admin.repository.MessageRepository;
 import com.agentplatform.admin.repository.SessionRepository;
 import com.agentplatform.admin.service.chat.ChatCommandService;
@@ -23,6 +25,7 @@ import java.util.concurrent.AbstractExecutorService;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
@@ -46,7 +49,8 @@ class ChatIdentityPropagationTest {
         ChatCommandService commands = new ChatCommandService(sessions, messages, agents, redis,
                 new ObjectMapper(), 120, mock(java.util.concurrent.ScheduledExecutorService.class));
         ManualExecutor executor = new ManualExecutor();
-        ChatBridgeService bridge = new ChatBridgeService(commands, mock(ChatGrpcClient.class),
+        ChatGrpcClient grpc = mock(ChatGrpcClient.class);
+        ChatBridgeService bridge = new ChatBridgeService(commands, grpc,
                 mock(ChatSseRelay.class), executor, 1);
         ChatRequest request = new ChatRequest();
         request.setAgentId(1L);
@@ -65,6 +69,12 @@ class ChatIdentityPropagationTest {
         ArgumentCaptor<SessionEntity> stored = ArgumentCaptor.forClass(SessionEntity.class);
         verify(sessions).save(stored.capture());
         assertEquals("authenticated-user", stored.getValue().getUserId());
+        ArgumentCaptor<MessageEntity> question = ArgumentCaptor.forClass(MessageEntity.class);
+        verify(messages).save(question.capture());
+        ArgumentCaptor<AgentRequest> sent = ArgumentCaptor.forClass(AgentRequest.class);
+        verify(grpc).streamChatAsync(sent.capture(), any(), any(), any(), any(), any(), any());
+        assertNotNull(question.getValue().getTraceId());
+        assertEquals(sent.getValue().getTraceId(), question.getValue().getTraceId());
     }
 
     private static class ManualExecutor extends AbstractExecutorService {

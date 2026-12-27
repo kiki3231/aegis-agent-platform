@@ -29,7 +29,7 @@
 | 表 / 对象 | 主写 | 主读 | 备注 |
 | --- | --- | --- | --- |
 | `agents` / `agent_versions` / `tools` / `mcp_servers` | Admin | Admin；发布快照经 gRPC 给 Engine | 配置面 |
-| `sessions` / `messages` | Admin | Admin | 会话 transcript，最终回答按运行身份幂等写入 |
+| `sessions` / `messages` | Admin | Admin | 会话 transcript，最终回答按运行身份、工具事件按运行与序号幂等写入 |
 | `outbox_events` | Admin（与配置变更同事务） | `OutboxPublisher` → etcd | 最终一致 |
 | `agent_runs` | Engine | Engine；Admin 完成物化；运维查询 | `UNIQUE(request_id)` 幂等建 run |
 | `run_events` | Engine | Engine 重放；Admin 完成物化和 SSE | `UNIQUE(run_id, event_seq)`；客户端按 seq 去重 |
@@ -40,7 +40,7 @@
 | Redis lease / 去重键 | Engine / Admin 锁 | 同左 | 非事件 SoT |
 | etcd 工具节点 | OutboxPublisher | Engine watcher | 目录，非 run 历史 |
 
-Admin 为补齐普通完成或恢复后的最终回答，只读查询相同 `request_id`、已授权的 `session_id` 和 `agent_id` 对应的 `SUCCEEDED` 运行，以及同一运行的顶层 `done`。运行写入仍归 Engine 所有。共享库读取权限是这条补齐路径的部署前提，旧库升级和混跑限制见 [007 迁移说明](../runbooks/message-completions-upgrade.md)。
+Admin 为补齐普通完成或恢复后的最终回答和工具历史，只读查询相同 `request_id`、已授权的 `session_id` 和 `agent_id` 对应的 `SUCCEEDED` 运行，以及同一运行的顶层 `done`、`tool_call` 和 `tool_result`。工具事件在最终回答前按序物化，并以运行与事件序号去重。运行写入仍归 Engine 所有。共享库读取权限是这条补齐路径的部署前提，旧库升级和混跑限制见 [007/008 迁移说明](../runbooks/message-completions-upgrade.md)。
 
 ### 与 at-least-once 的交叉（ADR 0002）
 
