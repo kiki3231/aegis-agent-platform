@@ -60,6 +60,19 @@ test('streamChat accepts an error event as a terminal response', async (t) => {
   ]);
 });
 
+test('streamChat consumes the authoritative completion marker without a business event', async (t) => {
+  const events = await stream(t, ['event:session\ndata:{"session_id":"session-1"}\n\n',
+    'event:stream_complete\ndata:{}\n\n']);
+  assert.deepEqual(events, [{ type: 'session', seq: undefined, raw: '{"session_id":"session-1"}' }]);
+});
+
+test('streamChat still rejects a session-only resumed stream without completion proof', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => response(['event:session\ndata:{"session_id":"session-1"}\n\n']));
+  await assert.rejects(api.streamChat('test-token', {
+    agentId: 1, sessionId: 'session-1', requestId: 'request-1', message: '', resumeFromSeq: 9,
+  }, { lastEventId: '9', onEvent() {} }), /SSE|流|中断/);
+});
+
 test('streamChat discards a frame without its terminating blank line', async (t) => {
   t.mock.method(globalThis, 'fetch', async () => response(['event:done\nid:3\ndata:{"final_answer":"truncated"}']));
   const events = [];
