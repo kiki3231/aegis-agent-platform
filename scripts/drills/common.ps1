@@ -11,3 +11,11 @@ function Invoke-DrillCommand {
     }
     $output
 }
+
+function Test-DrillReadyResponse([string]$Response) {
+    try {
+        return (($Response | ConvertFrom-Json).status -ceq "ready")
+    } catch {
+        return $false
+    }
+}
