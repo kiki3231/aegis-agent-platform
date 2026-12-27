@@ -134,7 +134,7 @@ public class ChatBridgeService {
                         if (event.getType() == AgentEvent.EventType.TOOL_CALL
                                 || event.getType() == AgentEvent.EventType.TOOL_RESULT) {
                             persistChain.updateAndGet(prev -> prev.thenRunAsync(() ->
-                                    commandService.persistReactEvent(persistSessionId, event, persistTraceId), chatExecutor)
+                                    commandService.persistReactEvent(persistSessionId, event, persistTraceId), this::dispatchAsync)
                                     .exceptionally(ex -> {
                                         log.error("react_event_async_persist_failed err={}", ex.toString());
                                         return null;
@@ -143,8 +143,13 @@ public class ChatBridgeService {
                     }
                 };
 
-        // streamChatAsync 注册回调后立即返回，释放 chatExecutor 工作线程！
-        grpcClient.streamChatAsync(
+        try {
+            if (cancellableContext.isCancelled()) {
+                cleanupAll.run();
+                return;
+            }
+            sseRelay.sendSession(emitter, persistSessionId);
+            grpcClient.streamChatAsync(
                 prepared.request(),
                 authUserId,
                 emitter,
@@ -153,8 +158,9 @@ public class ChatBridgeService {
                 answer -> persistChain.get().whenCompleteAsync((ignored, ex) -> {
                     try {
                         if (!cancellableContext.isCancelled()) {
-                            commandService.saveAssistant(persistSessionId, answer, persistTraceId);
-                            sseRelay.sendSession(emitter, persistSessionId);
+                            if (!prepared.resume()) {
+                                commandService.saveAssistant(persistSessionId, answer, persistTraceId);
+                            }
                             emitter.complete();
                         }
                     } catch (Exception e) {
@@ -163,7 +169,7 @@ public class ChatBridgeService {
                     } finally {
                         cleanupAll.run();
                     }
-                }, chatExecutor),
+                }, this::dispatchAsync),
                 err -> {
                     try {
                         if (!cancellableContext.isCancelled()) {
@@ -173,7 +179,16 @@ public class ChatBridgeService {
                         cleanupAll.run();
                     }
                 }
-        );
+            );
+        } catch (Exception e) {
+            try {
+                if (!cancellableContext.isCancelled()) {
+                    sseRelay.completeWithError(emitter, "INTERNAL", e.getMessage());
+                }
+            } finally {
+                cleanupAll.run();
+            }
+        }
     }
 
     private void dispatchAsync(Runnable task) {
