@@ -12,6 +12,14 @@ function Invoke-FakeDocker {
     } elseif (($arguments -contains "pg_restore") -and $global:AegisDrillFailRestore) {
         $global:LASTEXITCODE = 9
         Write-Output "simulated restore failure"
+    } elseif ($arguments[0] -eq "stop" -and $global:AegisDrillFailStop) {
+        $global:LASTEXITCODE = 8
+        Write-Output "simulated container stop failure"
+    } elseif (($arguments -contains "-tAc") -and $arguments[-1] -like "*FROM agent_runs*") {
+        if ($arguments[-1] -like "SELECT id*") { Write-Output "seed-run" } else {
+            $global:AegisDrillRunStatusCalls++
+            if ($global:AegisDrillRunStatusCalls -eq 1) { Write-Output "RUNNING" } else { Write-Output "SUCCEEDED" }
+        }
     } elseif ($arguments[0] -eq "stats") {
         Write-Output "0.01%|20MiB / 1GiB"
     } elseif ($arguments -contains "wget") {
@@ -48,6 +56,7 @@ function Invoke-FakeKubectl {
 function Assert-DrillOutcome([string]$Name, [hashtable]$Parameters, [bool]$ShouldFail) {
     $global:LASTEXITCODE = 0
     $global:AegisDrillSelectCalls = 0
+    $global:AegisDrillRunStatusCalls = 0
     $rejected = $false
     try {
         & (Join-Path $workspace "scripts/drills/$Name") @Parameters | Out-Null
@@ -85,6 +94,10 @@ try {
     Assert-DrillOutcome "engine-failover.ps1" @{ SkipLoadProbe = $true } $true
     $global:AegisDrillNotReady = $false
     Assert-DrillOutcome "engine-failover.ps1" @{ SkipLoadProbe = $true } $false
+    $global:AegisDrillFailStop = $true
+    Assert-DrillOutcome "kill-owner-rto.ps1" @{} $true
+    $global:AegisDrillFailStop = $false
+    Assert-DrillOutcome "kill-owner-rto.ps1" @{} $false
     Remove-Item Alias:Start-Sleep
     $global:AegisDrillMissingMetrics = $true
     $global:AegisDrillFailLoad = $false
@@ -107,5 +120,5 @@ try {
     Remove-Variable -Name AegisDrillSelectCalls -Scope Global -ErrorAction SilentlyContinue
     Remove-Variable -Name AegisDrillFailRestore, AegisDrillFailUndo -Scope Global -ErrorAction SilentlyContinue
     Remove-Variable -Name AegisDrillMissingMetrics, AegisDrillFailLoad -Scope Global -ErrorAction SilentlyContinue
-    Remove-Variable -Name AegisDrillNotReady -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable -Name AegisDrillNotReady, AegisDrillFailStop, AegisDrillRunStatusCalls -Scope Global -ErrorAction SilentlyContinue
 }
