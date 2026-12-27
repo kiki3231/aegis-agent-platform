@@ -157,7 +157,7 @@ public class ChatBridgeService {
         Consumer<AgentEvent> persist = prepared.resume()
                 ? null
                 : event -> {
-                    if (event.getAgentName() == null || event.getAgentName().isBlank()) {
+                    if (event.getAgentName().isEmpty()) {
                         if (event.getType() == AgentEvent.EventType.TOOL_CALL
                                 || event.getType() == AgentEvent.EventType.TOOL_RESULT) {
                             persistChain.updateAndGet(prev -> prev.thenRunAsync(() ->
