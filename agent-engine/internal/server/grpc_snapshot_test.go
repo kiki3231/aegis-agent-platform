@@ -3,12 +3,60 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/agent-platform/agent-engine/api/agentpb"
 	"github.com/agent-platform/agent-engine/internal/runstore"
 	"google.golang.org/protobuf/encoding/protojson"
 )
+
+type interruptedClaimStore struct {
+	runstore.OwnedStore
+	interrupted bool
+}
+
+func (s *interruptedClaimStore) ClaimOwnership(ctx context.Context, owner runstore.Ownership) (*runstore.Run, error) {
+	if !s.interrupted {
+		s.interrupted = true
+		return nil, errors.New("simulated process interruption before first execution")
+	}
+	return s.OwnedStore.ClaimOwnership(ctx, owner)
+}
+
+func TestChatRetryPreservesInitialHistoryBeforeFirstExecution(t *testing.T) {
+	store := &interruptedClaimStore{OwnedStore: runstore.NewMemoryStore()}
+	h := startChatHarnessWithStore(t, store)
+	req := sampleRequest("initial-history-request", "initial-history-run", 0)
+	req.History = []*agentpb.HistoryMessage{{Role: "assistant", Content: "original prior conversation"}}
+	stream, err := h.client.Chat(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if events := recvAll(t, stream); !hasType(events, agentpb.AgentEvent_ERROR) || h.llm.calls != 0 {
+		t.Fatalf("interruption did not happen before execution: %v", summarizeTypes(events))
+	}
+	req.History = []*agentpb.HistoryMessage{{Role: "assistant", Content: "replacement prior conversation"}}
+	stream, err = h.client.Chat(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if events := recvAll(t, stream); !hasType(events, agentpb.AgentEvent_DONE) {
+		t.Fatalf("retry failed: %v", summarizeTypes(events))
+	}
+	if len(h.llm.requests) != 1 {
+		t.Fatalf("requests=%d", len(h.llm.requests))
+	}
+	var prior string
+	for _, message := range h.llm.requests[0].Messages {
+		if message.Role == "assistant" {
+			prior = message.Content
+		}
+	}
+	if prior != "original prior conversation" {
+		t.Fatalf("retry replaced initial history with %q", prior)
+	}
+}
 
 func TestChatRetryUsesPersistedDefinitionAndMessage(t *testing.T) {
 	h := startChatHarness(t)
