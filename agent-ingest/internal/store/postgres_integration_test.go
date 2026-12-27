@@ -23,7 +23,7 @@ func integrationStore(t testing.TB) (*Store, context.Context) {
 	t.Helper()
 	dsn := os.Getenv("INGEST_TEST_POSTGRES_DSN")
 	if dsn == "" {
-		t.Skip("set INGEST_TEST_POSTGRES_DSN to an isolated PostgreSQL with pgvector")
+		t.Fatal("set INGEST_TEST_POSTGRES_DSN to an isolated PostgreSQL with pgvector")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	t.Cleanup(cancel)
@@ -307,5 +307,26 @@ func TestStoreWritesMultipleEmbeddingsByChunkIdentity(t *testing.T) {
 		if distance != 0 {
 			t.Fatalf("chunk %d embedding distance=%f, want 0", id, distance)
 		}
+	}
+}
+
+func TestStoreValidatesEmbeddingDimensionsAgainstSchema(t *testing.T) {
+	st, ctx := integrationStore(t)
+	if err := st.ValidateEmbeddingDimensions(ctx, 1536); err != nil {
+		t.Fatalf("default schema rejected matching dimensions: %v", err)
+	}
+	for _, dimensions := range []int{8, 0, -1} {
+		if err := st.ValidateEmbeddingDimensions(ctx, dimensions); err == nil {
+			t.Errorf("accepted incompatible dimensions=%d for vector(1536)", dimensions)
+		}
+	}
+	if _, err := st.Pool().Exec(ctx, "ALTER TABLE kb_chunks ALTER COLUMN embedding TYPE vector(3)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ValidateEmbeddingDimensions(ctx, 3); err != nil {
+		t.Fatalf("custom schema rejected matching dimensions: %v", err)
+	}
+	if err := st.ValidateEmbeddingDimensions(ctx, 1536); err == nil {
+		t.Fatal("accepted default dimensions against custom vector(3) schema")
 	}
 }

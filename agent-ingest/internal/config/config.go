@@ -22,7 +22,7 @@ type Config struct {
 	EmbedModel     string
 	EmbedDims      int
 	EmbedBatchSize int
-	EmbedMode      string // openai | mock；空则：有 Key 用 openai，否则 mock
+	EmbedMode      string // auto | openai | mock，空或 auto 按完整凭证推断
 }
 
 func Load() *Config {

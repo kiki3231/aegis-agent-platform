@@ -191,6 +191,9 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 		return s.sendError(stream, sessionID, candidateRunID, 0, "INTERNAL", "创建 run 失败: "+err.Error())
 	}
 	runID := run.ID
+	if run.SessionID != sessionID || run.AgentID != req.GetAgentId() {
+		return s.sendError(stream, sessionID, runID, 0, "REQUEST_CONFLICT", "request_id 已绑定其他会话或 Agent")
+	}
 	slog.Info("chat_start",
 		"session", sessionID,
 		"agent", req.GetAgentId(),
@@ -205,6 +208,14 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 	// 相同 request_id 且已终态：从持久化事件续传/重放，不二次执行。
 	if !created && runstatus.Terminal(run.Status) {
 		return s.replayEvents(stream, runID, resumeFrom)
+	}
+	userMessage := run.UserMessage
+	if !created {
+		def, err = DefinitionFromSnapshot(run.DefinitionSnapshot)
+		if err != nil {
+			return s.sendError(stream, sessionID, runID, 0, "DEFINITION_INVALID", "已保存的 Agent 定义无效: "+err.Error())
+		}
+		model = def.Model
 	}
 
 	// 进行中重连：先回放已持久化事件（at-least-once，允许重复）。
@@ -489,7 +500,7 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 		attribute.String("llm.model", model),
 	)
 	runStart := time.Now()
-	result, runErr := s.runner.Run(runCtx, sessionID, "", def, history, req.GetUserMessage(), nil, emitter, extras)
+	result, runErr := s.runner.Run(runCtx, sessionID, "", def, history, userMessage, nil, emitter, extras)
 	runDur := time.Since(runStart).Seconds()
 	otelx.End(span, runErr)
 	if runErr != nil {

@@ -57,7 +57,7 @@ public class AgentService {
 
     @Transactional
     public AgentVersionEntity createVersion(Long agentId, UpdateAgentRequest req) {
-        getAgent(agentId);
+        lockAgent(agentId);
         AgentVersionEntity latest = versionRepo.findTopByAgentIdOrderByVersionDesc(agentId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "无版本记录"));
         AgentVersionEntity v = copyFromLatest(latest, latest.getVersion() + 1, req);
@@ -66,7 +66,7 @@ public class AgentService {
 
     @Transactional
     public AgentVersionEntity publish(Long agentId, Integer version) {
-        getAgent(agentId);
+        lockAgent(agentId);
         AgentVersionEntity target = versionRepo.findByAgentIdAndVersion(agentId, version)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "版本不存在"));
 
@@ -91,6 +91,11 @@ public class AgentService {
     public List<AgentVersionEntity> listVersions(Long agentId) {
         getAgent(agentId);
         return versionRepo.findByAgentIdOrderByVersionDesc(agentId);
+    }
+
+    private void lockAgent(Long agentId) {
+        agentRepo.findByIdForUpdate(agentId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Agent 不存在"));
     }
 
     private AgentVersionEntity newVersionFromCreate(Long agentId, int version, CreateAgentRequest req) {
