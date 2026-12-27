@@ -42,6 +42,10 @@ func main() {
 		slog.Error("embed_client", "err", err)
 		os.Exit(1)
 	}
+	if err := st.ValidateEmbeddingDimensions(ctx, embedder.Dims()); err != nil {
+		slog.Error("embedding_schema", "err", err)
+		os.Exit(1)
+	}
 	pipe := &ingest.Pipeline{
 		Store:    st,
 		Embedder: embedder,

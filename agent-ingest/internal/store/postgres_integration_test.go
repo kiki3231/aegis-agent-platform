@@ -23,7 +23,7 @@ func integrationStore(t testing.TB) (*Store, context.Context) {
 	t.Helper()
 	dsn := os.Getenv("INGEST_TEST_POSTGRES_DSN")
 	if dsn == "" {
-		t.Skip("set INGEST_TEST_POSTGRES_DSN to an isolated PostgreSQL with pgvector")
+		t.Fatal("set INGEST_TEST_POSTGRES_DSN to an isolated PostgreSQL with pgvector")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	t.Cleanup(cancel)

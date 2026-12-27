@@ -19,7 +19,20 @@ func lockDocument(ctx context.Context, tx pgx.Tx, docID int64) error {
 	return nil
 }
 
+// ValidateEmbeddingDimensions 在消费前校验实际向量列，避免配置错误导致消息无限重试。
 func (s *Store) ValidateEmbeddingDimensions(ctx context.Context, dimensions int) error {
+	if dimensions <= 0 {
+		return fmt.Errorf("embedding dimensions must be positive, got %d", dimensions)
+	}
+	var storedDimensions int
+	if err := s.pool.QueryRow(ctx, `
+		SELECT atttypmod FROM pg_catalog.pg_attribute
+		WHERE attrelid = 'kb_chunks'::regclass AND attname = 'embedding' AND NOT attisdropped`).Scan(&storedDimensions); err != nil {
+		return fmt.Errorf("read kb_chunks.embedding dimensions: %w", err)
+	}
+	if storedDimensions > 0 && storedDimensions != dimensions {
+		return fmt.Errorf("embedding dimensions=%d differ from kb_chunks.embedding vector(%d)", dimensions, storedDimensions)
+	}
 	return nil
 }
 
