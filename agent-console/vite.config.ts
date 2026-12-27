@@ -3,7 +3,17 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [
+    {
+      name: 'normalize-html-line-endings',
+      transformIndexHtml: {
+        order: 'pre',
+        handler: (html) => html.replace(/\r\n?/g, '\n'),
+      },
+    },
+    react(),
+    tailwindcss(),
+  ],
   server: {
     port: 5173,
     proxy: {
