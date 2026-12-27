@@ -63,9 +63,9 @@ python -m unittest discover -s agent-admin/tools -p 'test_*.py'
 - `EtcdTransportCompatibilityTest` 保留版本一致性断言，并以真实 jetcd 客户端通过 HTTP/2 完成 put/get。
 - `JwtServiceTest.encryptedClaimsAreRejectedWithoutAnyDecryptionKey` 验证普通 JWE 因解密 key 不存在被拒绝，不使用攻击载荷。
 - 真实 HTTP JSON 回归使用原 `WorkerRefRequest`，验证 snake_case、中文、嵌套定义、数组以及未知字段兼容。
-- 扫描脚本的十项测试覆盖分类器坐标、空清单、截断坐标、分页、精确例外、失效例外、到期例外、源码变更和网络故障。截断坐标和到期例外均保留修复前失败记录。
+- 扫描脚本的十二项测试覆盖分类器坐标、空清单、截断坐标、分页、错误响应类型、精确例外、失效例外、到期例外、源码变更和网络故障。截断坐标、到期例外和错误响应类型均保留修复前失败记录。
 
-原始本地证据位于 `artifacts/admin-dependencies/`，包含 `runtime-before.txt`、`runtime-candidate.txt`、`osv-before-findings.json`、`osv-candidate-findings.json`、`gate-before/report.json`、`gate-final/report.json`、`boot4-http-first.txt`、`boot4-full-first.txt`、`boot4-final-verify.txt`、`audit-gate-unit.txt`、`audit-gate-edge-red.txt`、`audit-gate-final-unit.txt` 和 `jjwt-applicability-green.txt`。审查汇总保留为 [基线公告清单](evidence/admin-runtime-before-20261227.csv) 和 [最终公告清单](evidence/admin-runtime-final-20261227.csv)。
+原始本地证据位于 `artifacts/admin-dependencies/`，包含 `runtime-before.txt`、`runtime-candidate.txt`、`osv-before-findings.json`、`osv-candidate-findings.json`、`gate-before/report.json`、`gate-final/report.json`、`boot4-http-first.txt`、`boot4-full-first.txt`、`boot4-final-verify.txt`、`audit-gate-unit.txt`、`audit-gate-edge-red.txt`、`audit-gate-schema-red.txt`、`audit-gate-final-unit.txt` 和 `jjwt-applicability-green.txt`。审查汇总保留为 [基线公告清单](evidence/admin-runtime-before-20261227.csv) 和 [最终公告清单](evidence/admin-runtime-final-20261227.csv)。
 
 初次迁移编译和兼容测试的失败记录也保留。`LocalServerPort` 使用原有包名。jetcd 不再传递的 grpclb 通过显式依赖恢复，测试断言未删减。验证使用独立 Maven Central settings 绕开本机旧 HTTP 镜像，未修改机器全局配置。
 

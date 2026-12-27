@@ -58,12 +58,17 @@ def query_packages(packages, fetch=fetch_json):
             for (index, query), result in zip(pending, results):
                 if not isinstance(result, dict):
                     raise ValueError("Invalid OSV result")
-                for advisory in result.get("vulns", []):
+                advisories = result.get("vulns", [])
+                if not isinstance(advisories, list):
+                    raise ValueError("Invalid OSV advisory list")
+                for advisory in advisories:
                     identifier = advisory["id"]
                     if not isinstance(identifier, str) or not identifier:
                         raise ValueError("Invalid OSV advisory identifier")
                     matches[index].add(identifier)
-                token = result.get("next_page_token")
+                token = result.get("next_page_token", "")
+                if not isinstance(token, str):
+                    raise ValueError("Invalid OSV pagination token")
                 if token:
                     if (index, token) in seen_tokens:
                         raise ValueError("Repeated OSV pagination token")

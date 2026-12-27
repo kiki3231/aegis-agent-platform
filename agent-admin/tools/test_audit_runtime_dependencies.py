@@ -39,6 +39,18 @@ class DependencyAuditTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             audit.query_packages(package, lambda *args: {"results": [{"next_page_token": "repeat"}]})
 
+    def test_malformed_advisory_containers_fail(self):
+        for value in ("", {}, None):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                audit.query_packages([{"name": "a:b", "version": "1"}],
+                                     lambda *args: {"results": [{"vulns": value}]})
+
+    def test_malformed_pagination_tokens_fail(self):
+        for value in (False, [], {}, 1):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                audit.query_packages([{"name": "a:b", "version": "1"}],
+                                     lambda *args: {"results": [{"next_page_token": value}]})
+
     def test_only_exact_package_version_and_advisory_are_reviewed(self):
         packages = [{"name": "a:b", "version": "1"}, {"name": "a:b", "version": "2"}]
         findings, stale = audit.classify(packages, [{"known", "new"}, {"known"}], {("a:b", "1", "known"): {}})
