@@ -5,6 +5,8 @@ package runstore_test
 import (
 	"context"
 	_ "embed"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -123,6 +125,18 @@ func TestPostgresStoreContract(t *testing.T) {
 		t.Fatalf("last_event_seq=%d", got.LastEventSeq)
 	}
 
+	t.Run("duplicate event cannot change run status", func(t *testing.T) {
+		if err := store.AppendEvent(ctx, runstore.Event{
+			RunID: r1.ID, EventSeq: 4, EventType: "done", Data: []byte(`{}`), RunStatus: runstatus.Succeeded,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		run, err := store.GetByID(ctx, r1.ID)
+		if err != nil || run.Status != runstatus.Running {
+			t.Fatalf("duplicate replay changed run status: run=%+v err=%v", run, err)
+		}
+	})
+
 	cp1, err := store.SaveCheckpoint(ctx, r1.ID, runstore.CheckpointPreLLM, []byte(`{"i":1}`))
 	if err != nil {
 		t.Fatal(err)
@@ -141,4 +155,32 @@ func TestPostgresStoreContract(t *testing.T) {
 	if latest.CheckpointSeq != 2 || latest.Kind != runstore.CheckpointPostLLM {
 		t.Fatalf("latest=%+v", latest)
 	}
+
+	t.Run("concurrent checkpoints have contiguous sequence", func(t *testing.T) {
+		const writers = 24
+		start := make(chan struct{})
+		errors := make(chan error, writers)
+		var workers sync.WaitGroup
+		for i := range writers {
+			workers.Add(1)
+			go func() {
+				defer workers.Done()
+				<-start
+				_, err := store.SaveCheckpoint(ctx, r1.ID, runstore.CheckpointPreLLM, []byte(fmt.Sprintf(`{"writer":%d}`, i)))
+				errors <- err
+			}()
+		}
+		close(start)
+		workers.Wait()
+		close(errors)
+		for err := range errors {
+			if err != nil {
+				t.Errorf("concurrent checkpoint: %v", err)
+			}
+		}
+		latest, err := store.LatestCheckpoint(ctx, r1.ID)
+		if err != nil || latest.CheckpointSeq != 2+writers {
+			t.Fatalf("latest checkpoint=%+v err=%v, want seq=%d", latest, err, 2+writers)
+		}
+	})
 }
