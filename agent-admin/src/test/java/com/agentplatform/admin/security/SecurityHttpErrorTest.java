@@ -6,6 +6,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -24,6 +25,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
+import org.springframework.web.context.request.async.DeferredResult;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -44,6 +46,13 @@ class SecurityHttpErrorTest {
 
         @PostMapping("/api/v1/agents")
         String create() { return "created"; }
+
+        @GetMapping("/api/v1/agents/async")
+        DeferredResult<String> async() {
+            DeferredResult<String> result = new DeferredResult<>(5000L);
+            CompletableFuture.runAsync(() -> result.setResult("async-result"));
+            return result;
+        }
 
         @GetMapping("/api/v1/agents/bad-request")
         String badRequest() { throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "invalid request"); }
@@ -85,5 +94,13 @@ class SecurityHttpErrorTest {
     void anonymousRequestsRemainUnauthorizedIncludingDirectErrorPath() throws Exception {
         assertEquals(401, request("GET", "/api/v1/agents", null).statusCode());
         assertEquals(401, request("GET", "/error", null).statusCode());
+    }
+
+    @Test
+    void authenticatedAsyncResponseKeepsOriginalAuthorization() throws Exception {
+        HttpResponse<String> response = request("GET", "/api/v1/agents/async", PlatformRole.VIEWER);
+        assertEquals(200, response.statusCode(), response.body());
+        assertEquals("async-result", response.body());
+        assertEquals(401, request("GET", "/api/v1/agents/async", null).statusCode());
     }
 }
