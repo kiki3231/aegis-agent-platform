@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -45,6 +46,18 @@ func (s *Store) WriteEmbeddings(ctx context.Context, docID int64, vectors map[in
 	if len(vectors) == 0 {
 		return nil
 	}
+	const batchSize = 32
+	batches := make([]*pgx.Batch, 0, (len(vectors)+batchSize-1)/batchSize)
+	for id, vec := range vectors {
+		lit, err := vectorLiteral(vec)
+		if err != nil {
+			return fmt.Errorf("chunk %d: %w", id, err)
+		}
+		if len(batches) == 0 || batches[len(batches)-1].Len() == batchSize {
+			batches = append(batches, &pgx.Batch{})
+		}
+		batches[len(batches)-1].Queue(`UPDATE kb_chunks SET embedding = $1::vector WHERE doc_id = $2 AND id = $3`, lit, docID, id)
+	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -54,23 +67,27 @@ func (s *Store) WriteEmbeddings(ctx context.Context, docID int64, vectors map[in
 		return err
 	}
 
-	for id, vec := range vectors {
-		lit, err := vectorLiteral(vec)
-		if err != nil {
+	for _, batch := range batches {
+		if err := executeEmbeddingBatch(ctx, tx, docID, batch); err != nil {
 			return err
-		}
-		tag, err := tx.Exec(ctx, `
-			UPDATE kb_chunks
-			SET embedding = $1::vector
-			WHERE doc_id = $2 AND id = $3`, lit, docID, id)
-		if err != nil {
-			return fmt.Errorf("chunk %d: %w", id, err)
-		}
-		if tag.RowsAffected() == 0 {
-			return fmt.Errorf("stale chunk %d for document %d", id, docID)
 		}
 	}
 	return tx.Commit(ctx)
+}
+
+func executeEmbeddingBatch(ctx context.Context, tx pgx.Tx, docID int64, batch *pgx.Batch) error {
+	results := tx.SendBatch(ctx, batch)
+	defer results.Close()
+	for range batch.Len() {
+		tag, err := results.Exec()
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return fmt.Errorf("stale chunk for document %d", docID)
+		}
+	}
+	return results.Close()
 }
 
 // CompleteDocument 仅在当前切片均有向量时，原子完成文档与 DOC_CHUNKED Outbox。
@@ -112,13 +129,15 @@ func vectorLiteral(v []float32) (string, error) {
 		return "", fmt.Errorf("empty vector")
 	}
 	var b strings.Builder
+	b.Grow(len(v)*12 + 2)
 	b.WriteByte('[')
+	var number [64]byte
 	for i, x := range v {
 		if i > 0 {
 			b.WriteByte(',')
 		}
 		// 足够精度；避免科学计数法歧义
-		fmt.Fprintf(&b, "%.8f", x)
+		b.Write(strconv.AppendFloat(number[:0], float64(x), 'f', 8, 32))
 	}
 	b.WriteByte(']')
 	return b.String(), nil
