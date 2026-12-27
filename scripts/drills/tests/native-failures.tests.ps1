@@ -15,7 +15,9 @@ function Invoke-FakeDocker {
     } elseif ($arguments[0] -eq "stats") {
         Write-Output "0.01%|20MiB / 1GiB"
     } elseif ($arguments -contains "wget") {
-        if ($global:AegisDrillMissingMetrics) { Write-Output "metrics unavailable" } else { Write-Output "go_goroutines 4`ngo_memstats_alloc_bytes 100" }
+        if ($arguments[-1] -like "*/readyz") {
+            if ($global:AegisDrillNotReady) { Write-Output '{"status":"not_ready"}' } else { Write-Output '{"status":"ready"}' }
+        } elseif ($global:AegisDrillMissingMetrics) { Write-Output "metrics unavailable" } else { Write-Output "go_goroutines 4`ngo_memstats_alloc_bytes 100" }
     } elseif ($arguments -contains "-tAc") {
         $global:AegisDrillSelectCalls++
         if ($global:AegisDrillSelectCalls -eq 2) { Write-Output "0" } else { Write-Output "1" }
@@ -28,6 +30,8 @@ function Invoke-FakeGo {
     $global:LASTEXITCODE = 0
     if ($global:AegisDrillFailLoad) { Write-Output "ok=0 fail=1 overloaded=0 rate_limited=0 error_rate=1.0000" } else { Write-Output "ok=1 fail=0 overloaded=0 rate_limited=0 error_rate=0.0000" }
 }
+
+function Invoke-FakeDrillSleep {}
 
 function Invoke-FakeKubectl {
     $global:LASTEXITCODE = 0
@@ -76,6 +80,12 @@ try {
     $global:AegisDrillFailUndo = $false
     Assert-DrillOutcome "postgres-backup-restore.ps1" @{} $false
     Assert-DrillOutcome "k8s-rollout.ps1" @{ Apply = $true } $false
+    Set-Alias -Name Start-Sleep -Value Invoke-FakeDrillSleep -Scope Script
+    $global:AegisDrillNotReady = $true
+    Assert-DrillOutcome "engine-failover.ps1" @{ SkipLoadProbe = $true } $true
+    $global:AegisDrillNotReady = $false
+    Assert-DrillOutcome "engine-failover.ps1" @{ SkipLoadProbe = $true } $false
+    Remove-Item Alias:Start-Sleep
     $global:AegisDrillMissingMetrics = $true
     $global:AegisDrillFailLoad = $false
     Assert-DrillOutcome "resource-leak-observe.ps1" @{ DurationSec = 1; IntervalSec = 1; RequestsPerWave = 1 } $true
@@ -97,4 +107,5 @@ try {
     Remove-Variable -Name AegisDrillSelectCalls -Scope Global -ErrorAction SilentlyContinue
     Remove-Variable -Name AegisDrillFailRestore, AegisDrillFailUndo -Scope Global -ErrorAction SilentlyContinue
     Remove-Variable -Name AegisDrillMissingMetrics, AegisDrillFailLoad -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable -Name AegisDrillNotReady -Scope Global -ErrorAction SilentlyContinue
 }
