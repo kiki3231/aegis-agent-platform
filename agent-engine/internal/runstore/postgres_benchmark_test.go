@@ -19,6 +19,14 @@ import (
 )
 
 func BenchmarkPostgresAppendBatch32(b *testing.B) {
+	benchmarkPostgresAppendBatch32(b, 0)
+}
+
+func BenchmarkPostgresAppendOwnedBatch32(b *testing.B) {
+	benchmarkPostgresAppendBatch32(b, 37)
+}
+
+func benchmarkPostgresAppendBatch32(b *testing.B, token int64) {
 	dsn := os.Getenv("RUNSTORE_BENCH_DSN")
 	if dsn == "" {
 		b.Fatal("set RUNSTORE_BENCH_DSN to an isolated PostgreSQL database")
@@ -57,9 +65,14 @@ func BenchmarkPostgresAppendBatch32(b *testing.B) {
 	if _, _, err := store.CreateOrGet(ctx, runstore.CreateParams{ID: "benchmark-run", RequestID: "benchmark-request"}); err != nil {
 		b.Fatal(err)
 	}
+	// Establish identical durable ownership in both revisions outside the timer.
+	// The original revision predates the explicit ownership API.
+	if _, err := store.Pool().Exec(ctx, "UPDATE agent_runs SET fencing_token=$1 WHERE id='benchmark-run'", token); err != nil {
+		b.Fatal(err)
+	}
 	events := make([]runstore.Event, 32)
 	for i := range events {
-		events[i] = runstore.Event{RunID: "benchmark-run", EventType: "token", Data: []byte(`{"content":"a realistic streamed token"}`), RunStatus: runstatus.Running}
+		events[i] = runstore.Event{RunID: "benchmark-run", FencingToken: token, EventType: "token", Data: []byte(`{"content":"a realistic streamed token"}`), RunStatus: runstatus.Running}
 	}
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -77,7 +90,7 @@ func BenchmarkPostgresAppendBatch32(b *testing.B) {
 		b.Fatal(err)
 	}
 	run, err := store.GetByID(ctx, "benchmark-run")
-	if err != nil || count != int64(b.N*len(events)) || run.LastEventSeq != count || run.Status != runstatus.Running {
+	if err != nil || count != int64(b.N*len(events)) || run.LastEventSeq != count || run.Status != runstatus.Running || run.FencingToken != token {
 		b.Fatal(fmt.Sprintf("persisted work mismatch: rows=%d run=%+v err=%v", count, run, err))
 	}
 	b.ReportMetric(float64(count)/b.Elapsed().Seconds(), "events/s")
