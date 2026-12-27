@@ -28,11 +28,13 @@ import (
 
 // scriptedLLM 按脚本即时返回，避免 MockClient 流式 sleep 拖慢契约测。
 type scriptedLLM struct {
-	steps []llm.Response
-	calls int
+	steps    []llm.Response
+	calls    int
+	requests []llm.Request
 }
 
-func (s *scriptedLLM) Chat(_ context.Context, _ llm.Request, onChunk func(llm.StreamChunk)) (*llm.Response, error) {
+func (s *scriptedLLM) Chat(_ context.Context, req llm.Request, onChunk func(llm.StreamChunk)) (*llm.Response, error) {
+	s.requests = append(s.requests, req)
 	idx := s.calls
 	if idx >= len(s.steps) {
 		idx = len(s.steps) - 1
