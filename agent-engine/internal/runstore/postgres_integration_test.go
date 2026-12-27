@@ -70,6 +70,7 @@ func TestPostgresStoreContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(store.Close)
+	t.Run("durable ownership", func(t *testing.T) { assertOwnershipContract(t, store) })
 
 	p := runstore.CreateParams{
 		ID: "run-pg-1", RequestID: "req-pg-1", SessionID: "s1", AgentID: "42",
