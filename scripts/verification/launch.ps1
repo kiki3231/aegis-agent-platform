@@ -52,6 +52,10 @@ function Invoke-StackBuildCheck {
 
 $previousEnvironment = @{}
 try {
+    Invoke-StackBuildCheck 'source-commit' '.' 'git' @('rev-parse','HEAD') 30
+    $sha = (Get-Content -LiteralPath (Join-Path $evidence 'source-commit.log') -Raw).Trim()
+    if ($sha -notmatch '^[0-9a-f]{40}$') { throw 'Could not determine the verified commit' }
+    Invoke-StackBuildCheck 'source-status-before' '.' 'git' @('status','--porcelain=v1','--untracked-files=normal') 30
     Invoke-StackBuildCheck 'console-ci' 'agent-console' 'npm' @('ci')
     Invoke-StackBuildCheck 'console-test' 'agent-console' 'npm' @('test')
     Invoke-StackBuildCheck 'console-build' 'agent-console' 'npm' @('run','build')
@@ -67,10 +71,13 @@ try {
     Invoke-StackBuildCheck 'ingest-build' 'agent-ingest' 'go' @('build','-trimpath','-o',(Join-Path $binaries 'ingest'),'./cmd')
     Invoke-StackBuildCheck 'mcp-build' 'agent-engine' 'go' @('build','-trimpath','-o',(Join-Path $binaries 'mcp-demo'),'./cmd/mcp-demo-server')
     foreach ($name in $previousEnvironment.Keys) { [Environment]::SetEnvironmentVariable($name,$previousEnvironment[$name]) }
-    Invoke-StackBuildCheck 'source-commit' '.' 'git' @('rev-parse','HEAD') 30
-    $sha = (Get-Content -LiteralPath (Join-Path $evidence 'source-commit.log') -Raw).Trim()
-    if ($sha -notmatch '^[0-9a-f]{40}$') { throw 'Could not determine the verified commit' }
-    [pscustomobject]@{ commit=$sha; created_at=(Get-Date).ToUniversalTime().ToString('o'); checks=$checks.ToArray(); binaries=@(Get-ChildItem $binaries -File | Where-Object Name -ne 'manifest.json' | ForEach-Object { [pscustomobject]@{ name=$_.Name; sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash } }) } |
+    Invoke-StackBuildCheck 'source-commit-after' '.' 'git' @('rev-parse','HEAD') 30
+    $endingSha = (Get-Content -LiteralPath (Join-Path $evidence 'source-commit-after.log') -Raw).Trim()
+    if ($endingSha -ne $sha) { throw 'Source commit changed during the build. Use a stable checkout and rebuild.' }
+    Invoke-StackBuildCheck 'source-status-after' '.' 'git' @('status','--porcelain=v1','--untracked-files=normal') 30
+    $sourceBefore = (Get-Content -LiteralPath (Join-Path $evidence 'source-status-before.log') -Raw).Trim()
+    $sourceAfter = (Get-Content -LiteralPath (Join-Path $evidence 'source-status-after.log') -Raw).Trim()
+    [pscustomobject]@{ commit=$sha; created_at=(Get-Date).ToUniversalTime().ToString('o'); source=[pscustomobject]@{ status_before=$sourceBefore; status_after=$sourceAfter; clean_before=[string]::IsNullOrWhiteSpace($sourceBefore); clean_after=[string]::IsNullOrWhiteSpace($sourceAfter) }; checks=$checks.ToArray(); binaries=@(Get-ChildItem $binaries -File | Where-Object Name -ne 'manifest.json' | ForEach-Object { [pscustomobject]@{ name=$_.Name; sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash } }) } |
         ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $binaries 'manifest.json') -Encoding utf8
     Invoke-StackBuildCheck 'stack-launch' '.' 'python' @((Join-Path $PSScriptRoot 'stack.py'),'launch','--state',(Join-Path $evidence 'state.json'),'--binaries',$binaries) 360
     Get-Content -LiteralPath (Join-Path $evidence 'state.json') -Raw | Write-Output
