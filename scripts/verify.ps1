@@ -71,7 +71,7 @@ try {
         Invoke-VerificationCheck $test.BaseName '.' { & pwsh -NoProfile -File $testPath }
     }
     if ($Integration) {
-        Invoke-VerificationCheck 'engine-postgres' 'agent-engine' { & go test -race -tags=integration ./internal/runstore/ ./internal/rag/ -count=1 -v }
+        Invoke-VerificationCheck 'engine-postgres' 'agent-engine' { & go test -race -tags=integration ./cmd/ ./internal/runstore/ ./internal/rag/ -count=1 -v }
         Invoke-VerificationCheck 'ingest-postgres' 'agent-ingest' { & go test -race -tags=integration ./internal/store/ -count=1 -v }
     }
     Invoke-VerificationCheck 'diff-whitespace' '.' { & git diff --check }

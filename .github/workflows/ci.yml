@@ -170,7 +170,7 @@ jobs:
           cache: maven
       - name: Engine ownership and persistence contracts
         working-directory: agent-engine
-        run: go test -race -tags=integration ./internal/runstore/ ./internal/rag/ -count=1 -v
+        run: go test -race -tags=integration ./cmd/ ./internal/runstore/ ./internal/rag/ -count=1 -v
       - name: Ingest generation and transaction contracts
         working-directory: agent-ingest
         run: go test -race -tags=integration ./internal/store/ -count=1 -v

@@ -15,6 +15,7 @@
 *.js text eol=lf
 *.css text eol=lf
 *.json text eol=lf
+*.py text eol=lf
 .env.example text eol=lf
 Makefile text eol=lf
 

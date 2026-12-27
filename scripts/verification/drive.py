@@ -1,0 +1,324 @@
+"""Exercise public Aegis HTTP journeys against a labelled disposable stack."""
+
+import argparse
+import concurrent.futures
+import json
+from pathlib import Path
+import subprocess
+import time
+import urllib.error
+import urllib.request
+import uuid
+
+
+def require(condition, message):
+    if not condition:
+        raise AssertionError(message)
+
+
+def events_from_lines(lines):
+    event = {"event": "message", "data": [], "id": None}
+    for raw in lines:
+        line = raw.decode("utf-8").rstrip("\r\n") if isinstance(raw, bytes) else raw.rstrip("\r\n")
+        if not line:
+            if event["data"]:
+                yield {**event, "data": json.loads("\n".join(event["data"]))}
+            event = {"event": "message", "data": [], "id": None}
+            continue
+        if line.startswith(":"):
+            continue
+        field, _, value = line.partition(":")
+        value = value[1:] if value.startswith(" ") else value
+        if field == "data":
+            event["data"].append(value)
+        elif field == "event":
+            event["event"] = value
+        elif field == "id":
+            event["id"] = int(value) if value else None
+
+
+class Driver:
+    def __init__(self, state_path):
+        self.state_path = Path(state_path).resolve()
+        self.state = json.loads(self.state_path.read_text(encoding="utf-8-sig"))
+        self.directory = self.state_path.parent / ("journeys-" + time.strftime("%Y%m%d-%H%M%S"))
+        self.directory.mkdir(parents=True, exist_ok=False)
+        self.base = self.state["urls"]["admin"].rstrip("/")
+        self.tokens = {}
+        self.actions = []
+        self.results = []
+        self.prefix = "verify-" + uuid.uuid4().hex[:10]
+
+    def save(self):
+        (self.directory / "actions.json").write_text(json.dumps(self.actions, ensure_ascii=False, indent=2), encoding="utf-8")
+        (self.directory / "results.json").write_text(json.dumps({"commit": self.state["commit"], "stack_id": self.state["id"],
+            "features": self.results}, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def api(self, method, path, body=None, role="admin", expected=200):
+        headers = {"Content-Type": "application/json"}
+        if role in self.tokens:
+            headers["Authorization"] = "Bearer " + self.tokens[role]
+        request = urllib.request.Request(self.base + path, data=json.dumps(body).encode() if body is not None else None,
+                                         headers=headers, method=method)
+        started = time.monotonic()
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                status, raw = response.status, response.read().decode("utf-8")
+        except urllib.error.HTTPError as exc:
+            status, raw = exc.code, exc.read().decode("utf-8")
+        value = json.loads(raw) if raw else None
+        # Authentication responses contain disposable JWTs and are deliberately redacted.
+        self.actions.append({"method": method, "path": path, "role": role, "request": body if "/auth/" not in path else {"username": role},
+                             "status": status, "response": value if "/auth/" not in path else {"redacted": True},
+                             "elapsed_ms": round((time.monotonic() - started) * 1000, 2)})
+        require(status == expected, f"{method} {path} expected {expected}, received {status}: {raw}")
+        return value
+
+    def login(self):
+        for role in ("admin", "developer", "viewer"):
+            response = self.api("POST", "/api/v1/auth/token", {"username": role, "password": role}, role=role)
+            self.tokens[role] = response["access_token"]
+
+    def docker(self, *arguments):
+        return subprocess.run(["docker", *arguments], check=True, timeout=90, capture_output=True, text=True, encoding="utf-8").stdout.strip()
+
+    def owned_container(self, service):
+        name = self.state["containers"][service]
+        details = json.loads(self.docker("inspect", name))[0]
+        require(details["Config"]["Labels"].get("aegis.verify.id") == self.state["id"], "container ownership label mismatch")
+        return name
+
+    def sql(self, query):
+        require(query.lstrip().upper().startswith("SELECT "), "verification evidence SQL must be read-only SELECT")
+        return self.docker("exec", self.owned_container("postgres"), "psql", "-U", "verify", "-d", "aegis_verify", "-At", "-c", query)
+
+    def wait(self, description, predicate, timeout=60):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            value = predicate()
+            if value:
+                return value
+            time.sleep(0.3)
+        raise AssertionError("timed out waiting for " + description)
+
+    def create_agent(self, suffix, **overrides):
+        body = {"name": self.prefix + "-" + suffix, "systemPrompt": "verification-system-" + suffix, "model": "verification-model",
+                "temperature": 0, "toolIds": [], "kbIds": [], "mcpServers": [], "mode": "single", "maxIterations": 5}
+        body.update(overrides)
+        agent = self.api("POST", "/api/v1/agents", body)
+        published = self.api("POST", f"/api/v1/agents/{agent['id']}/publish", {"version": 1})
+        require(published["status"] == "published", "agent was not published")
+        return agent["id"]
+
+    def chat(self, agent, message, *, body=None, on_event=None, terminal="done"):
+        payload = {"agentId": agent, "message": message, "requestId": self.prefix + "-" + uuid.uuid4().hex}
+        payload.update(body or {})
+        request = urllib.request.Request(self.base + "/api/v1/chat", data=json.dumps(payload).encode(), method="POST",
+            headers={"Content-Type": "application/json", "Accept": "text/event-stream", "Authorization": "Bearer " + self.tokens["admin"]})
+        events = []
+        started = time.monotonic()
+        try:
+            with urllib.request.urlopen(request, timeout=100) as response:
+                require(response.status == 200, "chat HTTP request failed")
+                for event in events_from_lines(response):
+                    events.append(event)
+                    if on_event:
+                        on_event(event, events)
+        finally:
+            self.actions.append({"method": "POST", "path": "/api/v1/chat", "role": "admin", "request": payload,
+                                 "events": events, "elapsed_ms": round((time.monotonic() - started) * 1000, 2)})
+        sequence = [event["id"] for event in events if event["id"] is not None]
+        require(sequence == sorted(set(sequence)), f"SSE sequence is duplicated or out of order: {sequence}")
+        require(any(event["event"] == "session" for event in events), "first-session metadata missing")
+        if terminal:
+            require(any(event["event"] == terminal for event in events), f"missing terminal {terminal}: {events}")
+            if terminal == "error":
+                require(not any(event["event"] == "done" for event in events), "failed stream also reported success")
+        return events, payload
+
+    @staticmethod
+    def event(events, kind):
+        return next(event["data"] for event in events if event["event"] == kind)
+
+    def auth_rbac(self):
+        self.api("GET", "/api/v1/agents", role="anonymous", expected=401)
+        self.api("GET", "/api/v1/agents", role="viewer")
+        self.api("POST", "/api/v1/agents", {"name": self.prefix + "-forbidden"}, role="viewer", expected=403)
+        self.api("POST", "/api/v1/auth/token", {"username": "admin", "password": "wrong"}, role="anonymous", expected=401)
+        require(self.sql(f"SELECT count(*) FROM agents WHERE name='{self.prefix}-forbidden'") == "0", "denied write reached database")
+
+    def agent_versioning(self):
+        agent = self.create_agent("versions")
+        def update(index):
+            return self.api("PUT", f"/api/v1/agents/{agent}", {"systemPrompt": f"version-{index}"})
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            versions = list(pool.map(update, range(4)))
+        require(sorted(v["version"] for v in versions) == [2, 3, 4, 5], "concurrent versions were lost")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(lambda version: self.api("POST", f"/api/v1/agents/{agent}/publish", {"version": version}), [4, 5]))
+        records = self.api("GET", f"/api/v1/agents/{agent}/versions")
+        require(len(records) == 5 and sum(v["status"] == "published" for v in records) == 1, "publication invariant failed")
+
+    def chat_replay(self):
+        agent = self.create_agent("calculator", toolIds=[1])
+        events, request = self.chat(agent, "[calc] verification calculate 6*7")
+        require("42" in json.dumps(self.event(events, "tool_result")), "calculator result missing")
+        done = self.event(events, "done")
+        require("42" in done["final_answer"], "final answer did not contain actual observation")
+        session = self.event(events, "session")["session_id"]
+        run_id = done["run_id"]
+        count = self.sql(f"SELECT count(*) FROM messages WHERE session_id='{session}'")
+        cutoff = next(event["id"] for event in events if event["event"] == "tool_call")
+        replay, _ = self.chat(agent, "replacement input must not run", body={"requestId": request["requestId"], "sessionId": session,
+            "runId": run_id, "resumeFromSeq": cutoff})
+        require(all(event["id"] is None or event["id"] > cutoff for event in replay), "resume returned an old event")
+        require(self.event(replay, "done")["final_answer"] == done["final_answer"], "terminal retry re-executed")
+        require(self.sql(f"SELECT count(*) FROM messages WHERE session_id='{session}'") == count, "resume duplicated transcript")
+        require(self.sql(f"SELECT status FROM agent_runs WHERE id='{run_id}'") == "SUCCEEDED", "run not durably successful")
+
+    def knowledge(self):
+        kb = self.api("POST", "/api/v1/knowledge-bases", {"name": self.prefix + "-knowledge"})
+        path = f"/api/v1/knowledge-bases/{kb['id']}/documents"
+        document = {"title": "verification source", "source": "verification://source", "contentType": "markdown", "externalId": self.prefix,
+                    "content": "# Verification\n\nverification nebula copper lantern is the verified retrieval phrase."}
+        uploaded = self.api("POST", path, document)
+        doc_id = uploaded["id"]
+        self.wait("Kafka ingestion and embeddings", lambda: self.api("GET", path + f"/{doc_id}")["status"] == "done", timeout=90)
+        require(int(self.sql(f"SELECT count(*) FROM kb_chunks WHERE doc_id={doc_id} AND embedding IS NOT NULL")) > 0, "no persisted vectors")
+        agent = self.create_agent("rag", kbIds=[kb["id"]])
+        events, _ = self.chat(agent, "[rag] verification nebula copper lantern")
+        require("verification://source" in json.dumps(self.event(events, "tool_result")), "RAG source citation missing")
+        document["content"] = "# Updated\n\nverification nebula copper lantern revision two replaces the first generation."
+        updated = self.api("POST", path, document)
+        require(updated["id"] == doc_id, "externalId update created duplicate document")
+        self.wait("updated chunk generation", lambda: "revision two" in self.sql(f"SELECT string_agg(content,' ') FROM kb_chunks WHERE doc_id={doc_id}")
+                  and self.api("GET", path + f"/{doc_id}")["status"] == "done", timeout=90)
+        require(self.sql(f"SELECT count(*) FROM kb_documents WHERE kb_id={kb['id']} AND external_id='{self.prefix}'") == "1", "duplicate externalId")
+
+    def supervisor_mcp(self):
+        worker = self.create_agent("worker", toolIds=[1])
+        supervisor = self.create_agent("supervisor", mode="supervisor", workers=[{"name": "arithmetic", "agent_id": str(worker)}])
+        events, _ = self.chat(supervisor, "[supervisor] delegate arithmetic")
+        require("42" in self.event(events, "done")["final_answer"], "supervisor lost worker observation")
+        versions = self.api("GET", f"/api/v1/agents/{supervisor}/versions")
+        frozen = json.loads(versions[0]["workers"]) if isinstance(versions[0]["workers"], str) else versions[0]["workers"]
+        require(frozen[0].get("definition") and frozen[0].get("agent_version") == 1, "worker definition was not frozen")
+        name = self.prefix + "-mcp"
+        self.api("POST", "/api/v1/mcp-servers", {"name": name, "transport": "streamable_http", "endpoint": "http://mcp:18080", "status": "active"})
+        self.wait("MCP outbox publication", lambda: self.sql(f"SELECT count(*) FROM outbox_events WHERE aggregate_type='mcp_server' AND status='PUBLISHED'") != "0")
+        # The catalog watch and MCP tools/list are asynchronous production boundaries.
+        self.wait("MCP attachment", lambda: "mcp_attach" in self.docker("logs", self.owned_container("engine_a")), timeout=30)
+        agent = self.create_agent("mcp", mcpServers=[name])
+        events, _ = self.chat(agent, "[mcp] echo verification")
+        require("verification-mcp-echo" in json.dumps(self.event(events, "tool_result")), "MCP call result missing")
+
+    def confirmation(self):
+        name = "verify_confirm_" + uuid.uuid4().hex[:8]
+        tool = self.api("POST", "/api/v1/tools", {"name": name, "description": "verification restricted network call", "type": "http",
+            "schema": {"type": "object", "properties": {"value": {"type": "string"}}}, "endpoint": "http://fixture:8080/side-effect",
+            "timeoutMs": 2000, "requiresConfirmation": True, "readOnly": False, "idempotencyKey": "verification"})
+        self.wait("tool outbox publication", lambda: self.sql(f"SELECT count(*) FROM outbox_events WHERE aggregate_type='tool' AND aggregate_id='{tool['id']}' AND status='PUBLISHED'") == "1")
+        agent = self.create_agent("confirm", toolIds=[tool["id"]])
+        for decision in (False, True, None):
+            current = {"session": None, "confirmations": 0}
+            def respond(event, _events):
+                if event["event"] == "session":
+                    current["session"] = event["data"]["session_id"]
+                if event["event"] == "confirm_request":
+                    current["confirmations"] += 1
+                    require(current["session"], "confirmation arrived before first-session metadata")
+                    if decision is not None:
+                        self.api("POST", "/api/v1/chat/confirm", {"sessionId": current["session"], "callId": event["data"]["call_id"],
+                            "approved": decision, "reason": "verification decision"})
+            events, _ = self.chat(agent, "[confirm] decision=" + str(decision), on_event=respond)
+            require(current["confirmations"] == 1, "confirmation was not requested exactly once")
+            result = json.dumps(self.event(events, "tool_result"), ensure_ascii=False)
+            if decision is not True:
+                require("denied" in result, "denied or timed-out tool executed")
+            else:
+                require("error" in result.lower() or "禁止" in result or "private" in result.lower(), "private fixture endpoint bypassed SSRF guard")
+        with urllib.request.urlopen(self.state["urls"]["fixture"] + "/observations", timeout=5) as response:
+            require(json.load(response)["side_effects"] == 0, "restricted side effect was executed")
+
+    def failures_cancel(self):
+        agent = self.create_agent("failures")
+        for marker in ("[truncate]", "[api-error]"):
+            events, _ = self.chat(agent, marker + " " + self.prefix, terminal="error")
+            require(self.event(events, "error").get("code"), "upstream error lacks code")
+        state = {"session": None, "cancelled": False}
+        def cancel(event, _events):
+            if event["event"] == "session":
+                state["session"] = event["data"]["session_id"]
+            if event["event"] == "token" and not state["cancelled"]:
+                state["cancelled"] = True
+                self.api("POST", f"/api/v1/sessions/{state['session']}/cancel", {})
+        events, _ = self.chat(agent, "[slow] cancellation " + self.prefix, on_event=cancel, terminal="error")
+        require(state["cancelled"], "cancel path was not exercised")
+
+    def failover(self):
+        agent = self.create_agent("failover")
+        state = {"session": None, "killed": False, "run_id": None}
+        victim = self.owned_container("engine_a")
+        def kill_owner(event, _events):
+            if event["event"] == "session":
+                state["session"] = event["data"]["session_id"]
+            if event["event"] == "token" and not state["killed"]:
+                row = self.sql(f"SELECT id FROM agent_runs WHERE session_id='{state['session']}' ORDER BY created_at DESC LIMIT 1")
+                require(row, "in-flight run missing")
+                state["run_id"] = row
+                owner = self.docker("exec", self.owned_container("redis"), "redis-cli", "get", "run:lease:" + row)
+                details = json.loads(self.docker("inspect", victim))[0]
+                owner_id = next(item.split("=", 1)[1] for item in details["Config"]["Env"] if item.startswith("ENGINE_OWNER_ID="))
+                self.actions.append({"evidence": "actual owner lease before kill", "run_id": row, "lease": owner, "victim_owner_id": owner_id})
+                require(owner.startswith(owner_id + ":"), "in-flight lease does not belong to the victim")
+                self.docker("kill", victim)
+                state["killed"] = True
+                state["killed_at"] = time.monotonic()
+        try:
+            self.chat(agent, "[failover] " + self.prefix, on_event=kill_owner, terminal=None)
+            require(state["killed"], "owner failure was not exercised")
+            self.wait("survivor recovery", lambda: self.sql(f"SELECT status FROM agent_runs WHERE id='{state['run_id']}'") == "SUCCEEDED", timeout=60)
+            row = self.sql(f"SELECT fencing_token || '|' || last_event_seq FROM agent_runs WHERE id='{state['run_id']}'")
+            require(int(row.split("|")[0]) >= 2, "survivor did not acquire a new durable fencing token")
+            self.actions.append({"evidence": "real owner loss recovery", "run_id": state["run_id"], "rto_seconds": round(time.monotonic() - state["killed_at"], 3), "durable_state": row})
+        finally:
+            self.docker("start", victim)
+            self.wait("restored engine", lambda: self.http_ready(self.state["urls"]["engine_a"] + "/readyz"), timeout=30)
+
+    @staticmethod
+    def http_ready(url):
+        try:
+            with urllib.request.urlopen(url, timeout=2) as response:
+                return json.load(response).get("status") == "ready"
+        except (OSError, ValueError):
+            return False
+
+    def run(self, features):
+        self.login()
+        try:
+            for name in features:
+                started = time.monotonic()
+                try:
+                    getattr(self, name)()
+                    self.results.append({"feature": name, "passed": True, "elapsed_seconds": round(time.monotonic() - started, 3)})
+                    print("PASS " + name, flush=True)
+                except Exception as exc:
+                    self.results.append({"feature": name, "passed": False, "error": repr(exc)})
+                    raise
+                finally:
+                    self.save()
+        finally:
+            self.save()
+
+
+FEATURES = ["auth_rbac", "agent_versioning", "chat_replay", "knowledge", "supervisor_mcp", "confirmation", "failures_cancel", "failover"]
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--state", required=True)
+    parser.add_argument("--feature", action="append", choices=FEATURES)
+    args = parser.parse_args()
+    driver = Driver(args.state)
+    print("Evidence " + str(driver.directory), flush=True)
+    driver.run(args.feature or FEATURES)
