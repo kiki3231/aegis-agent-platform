@@ -1,6 +1,7 @@
 package com.agentplatform.admin.service.kb;
 
 import com.agentplatform.admin.dto.CreateKnowledgeBaseRequest;
+import com.agentplatform.admin.controller.KnowledgeBaseController;
 import com.agentplatform.admin.dto.UploadKbDocumentRequest;
 import com.agentplatform.admin.entity.KbDocumentEntity;
 import com.agentplatform.admin.entity.KnowledgeBaseEntity;
@@ -16,6 +17,10 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.web.server.ResponseStatusException;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 
 import java.util.Map;
 import java.util.Optional;
@@ -23,6 +28,8 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @ExtendWith(MockitoExtension.class)
 class KnowledgeIngestServiceTest {
@@ -106,6 +113,36 @@ class KnowledgeIngestServiceTest {
         ResponseStatusException ex = assertThrows(ResponseStatusException.class, () -> svc.uploadMarkdown(1L, req));
         assertEquals(503, ex.getStatusCode().value());
         verify(docRepo).save(any(KbDocumentEntity.class));
+        ArgumentCaptor<KbDocumentEntity> pending = ArgumentCaptor.forClass(KbDocumentEntity.class);
+        verify(docRepo).save(pending.capture());
+        assertNotNull(ex.getHeaders().getFirst("X-Document-External-Id"));
+        assertEquals(pending.getValue().getExternalId(), URLDecoder.decode(
+                ex.getHeaders().getFirst("X-Document-External-Id"), StandardCharsets.UTF_8));
+        assertEquals("9", ex.getHeaders().getFirst("X-Document-Id"));
+    }
+
+    @Test
+    void failedHttpUploadExposesThePendingDocumentRetryIdentity() throws Exception {
+        KnowledgeBaseEntity kb = new KnowledgeBaseEntity();
+        kb.setId(1L);
+        when(kbRepo.findById(1L)).thenReturn(Optional.of(kb));
+        when(docRepo.save(any(KbDocumentEntity.class))).thenAnswer(inv -> {
+            KbDocumentEntity doc = inv.getArgument(0);
+            doc.setId(19L);
+            return doc;
+        });
+        doThrow(new IllegalStateException("broker down")).when(publisher).publish(any(), any());
+        var mvc = MockMvcBuilders.standaloneSetup(new KnowledgeBaseController(svc)).build();
+
+        var result = mvc.perform(post("/api/v1/knowledge-bases/1/documents")
+                .contentType("application/json")
+                .content("{\"title\":\"retry\",\"content\":\"markdown\",\"externalId\":\"document + A\\r\\nnext\"}"))
+                .andExpect(status().isServiceUnavailable()).andReturn();
+
+        assertNotNull(result.getResponse().getHeader("X-Document-External-Id"));
+        assertEquals("document + A\r\nnext", URLDecoder.decode(
+                result.getResponse().getHeader("X-Document-External-Id"), StandardCharsets.UTF_8));
+        assertEquals("19", result.getResponse().getHeader("X-Document-Id"));
     }
 
     @Test
