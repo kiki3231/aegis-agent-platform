@@ -205,6 +205,10 @@ def doctor(state, state_path):
     expected_hashes = {item["name"]: item["sha256"].lower() for item in manifest["binaries"]}
     network = inspect_owned(state["network"], state["id"], kind="network")
     observations["network"] = {"id": network["Id"], "name": network["Name"]}
+    # Docker may allocate new published ports when a stopped container starts.
+    # Refresh observed endpoints before probing them, including failed probes.
+    resolve_ports(state)
+    write_json(state_path, state)
     for service, name in state["containers"].items():
         details = inspect_owned(name, state["id"])
         status = details["State"]

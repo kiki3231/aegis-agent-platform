@@ -52,6 +52,9 @@ func NewRunner(cfg Config, handler Handler, log *slog.Logger) *Runner {
 		MaxWait:        cfg.MaxWait,
 		CommitInterval: 0, // 手动提交，保证处理成功后再提交
 		StartOffset:    kafka.FirstOffset,
+		// 自动创建主题可能晚于首次分组分配，持续监测可恢复零分区分配，
+		// 也确保扩容后新增分区能够被发现。
+		WatchPartitionChanges: true,
 	})
 	return &Runner{Reader: r, Handler: handler, Log: log}
 }
