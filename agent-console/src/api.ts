@@ -300,48 +300,62 @@ export const api = {
     let buffer = '';
     let eventName = 'unknown';
     let eventId: number | undefined;
-    let sawDone = false;
+    let eventData: string[] = [];
+    let sawTerminal = false;
 
     const dispatch = (line: string) => {
       if (line === '') {
+        if (eventData.length > 0) {
+          const type = normalizeEventType(eventName);
+          if (type === 'done' || type === 'error') sawTerminal = true;
+          opts.onEvent({ type, seq: eventId, raw: eventData.join('\n') });
+        }
         eventName = 'unknown';
         eventId = undefined;
+        eventData = [];
         return;
       }
-      if (line.startsWith('event:')) {
-        eventName = line.slice(6).trim();
-      } else if (line.startsWith('id:')) {
-        const parsed = Number(line.slice(3).trim());
-        if (Number.isFinite(parsed) && parsed > 0) {
+      if (line.startsWith(':')) return;
+      const separator = line.indexOf(':');
+      const field = separator < 0 ? line : line.slice(0, separator);
+      const value = separator < 0 ? '' : line.slice(separator + 1).replace(/^ /, '');
+      if (field === 'event') {
+        eventName = value;
+      } else if (field === 'id') {
+        const parsed = Number(value);
+        if (Number.isSafeInteger(parsed) && parsed > 0) {
           eventId = parsed;
         }
-      } else if (line.startsWith('data:')) {
-        const raw = line.slice(5).trim();
-        const type = normalizeEventType(eventName);
-        if (type === 'done') sawDone = true;
-        opts.onEvent({ type, seq: eventId, raw });
+      } else if (field === 'data') {
+        eventData.push(value);
       }
     };
 
     try {
       while (true) {
         const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split(/\r?\n/);
-        buffer = lines.pop() ?? '';
-        for (const line of lines) {
-          dispatch(line);
+        buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
+        const lineBreak = /\r\n|\r|\n/g;
+        let start = 0;
+        let match: RegExpExecArray | null;
+        while ((match = lineBreak.exec(buffer)) !== null) {
+          if (!done && match[0] === '\r' && lineBreak.lastIndex === buffer.length) break;
+          dispatch(buffer.slice(start, match.index));
+          start = lineBreak.lastIndex;
         }
+        buffer = buffer.slice(start);
+        if (done) break;
       }
-      if (buffer.trim()) {
-        dispatch(buffer);
+      if (!sawTerminal && !opts.signal?.aborted) {
+        throw new Error('SSE 流在完成前中断，可使用最后的事件序号重试续传。');
       }
     } catch (err) {
       if (opts.signal?.aborted) return;
       const msg = String(err instanceof Error ? err.message : err);
-      if (sawDone && /network|fetch|load failed/i.test(msg)) return;
+      if (sawTerminal && /network|fetch|load failed/i.test(msg)) return;
       throw err;
+    } finally {
+      reader.releaseLock();
     }
   },
 };
