@@ -144,27 +144,26 @@ func main() {
 		slog.Warn("mcp_etcd_watcher_skip", "err", err)
 	}
 
-	var runs runstore.Store = runstore.NewMemoryStore()
+	var runs runstore.OwnedStore = runstore.NewMemoryStore()
 	var invStore toolinv.Store = toolinv.NewMemoryStore()
 	var ragStore rag.Store = rag.NewMemoryStore()
 	var pgChecker health.Checker
 	if cfg.PostgresDSN != "" {
 		pgCtx, pgCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		if pg, err := runstore.NewPostgresStore(pgCtx, cfg.PostgresDSN); err == nil {
-			runs = pg
-			pgChecker = pg.Pool()
-			invStore = toolinv.NewPostgresStoreFromPool(pg.Pool())
-			ragStore = rag.NewPostgresStore(pg.Pool())
-			slog.Info("run_store", "mode", "postgres")
-			slog.Info("toolinv_store", "mode", "postgres")
-			slog.Info("rag_store", "mode", "postgres")
-			defer pg.Close()
-		} else {
-			slog.Warn("run_store", "mode", "memory", "postgres_err", err)
-			slog.Warn("toolinv_store", "mode", "memory", "hint", "与 run_store 一并降级")
-			slog.Warn("rag_store", "mode", "memory", "hint", "无 PG 时 rag_search 为空库")
-		}
+		pg, err := runstore.NewPostgresStore(pgCtx, cfg.PostgresDSN)
 		pgCancel()
+		if err != nil {
+			slog.Error("run_store_init", "err", err, "hint", "配置的 PostgreSQL 不可用，拒绝降级为非持久化运行")
+			os.Exit(1)
+		}
+		runs = pg
+		pgChecker = pg.Pool()
+		invStore = toolinv.NewPostgresStoreFromPool(pg.Pool())
+		ragStore = rag.NewPostgresStore(pg.Pool())
+		slog.Info("run_store", "mode", "postgres")
+		slog.Info("toolinv_store", "mode", "postgres")
+		slog.Info("rag_store", "mode", "postgres")
+		defer pg.Close()
 	}
 
 	var ragEmbed rag.Embedder
