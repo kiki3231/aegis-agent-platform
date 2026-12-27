@@ -99,7 +99,7 @@ services:
       EMBED_MODEL: ${EMBED_MODEL:-text-embedding-3-small}
       EMBED_DIMS: ${EMBED_DIMS:-1536}
       EMBED_BATCH_SIZE: ${EMBED_BATCH_SIZE:-32}
-      EMBED_MODE: ${EMBED_MODE:-mock}
+      EMBED_MODE: ${EMBED_MODE:-}
     ports:
       - "9093:9093"
     depends_on:
@@ -179,6 +179,11 @@ services:
       PGDATABASE: ${POSTGRES_DB:-agent_platform}
       ETCD_ADDR: etcd:2379
       ENGINE_OWNER_ID: engine-a
+      EMBED_BASE_URL: ${EMBED_BASE_URL:-}
+      EMBED_API_KEY: ${EMBED_API_KEY:-}
+      EMBED_MODEL: ${EMBED_MODEL:-text-embedding-3-small}
+      EMBED_DIMS: ${EMBED_DIMS:-1536}
+      EMBED_MODE: ${EMBED_MODE:-}
       LEASE_TTL: 30s
       # 压测/演练可覆盖：RATE_LIMIT_ENABLED=false docker compose up -d engine-a engine-b
       RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
@@ -213,6 +218,11 @@ services:
       PGDATABASE: ${POSTGRES_DB:-agent_platform}
       ETCD_ADDR: etcd:2379
       ENGINE_OWNER_ID: engine-b
+      EMBED_BASE_URL: ${EMBED_BASE_URL:-}
+      EMBED_API_KEY: ${EMBED_API_KEY:-}
+      EMBED_MODEL: ${EMBED_MODEL:-text-embedding-3-small}
+      EMBED_DIMS: ${EMBED_DIMS:-1536}
+      EMBED_MODE: ${EMBED_MODE:-}
       LEASE_TTL: 30s
       RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
       OTEL_EXPORTER_OTLP_ENDPOINT: otel-collector:4317
