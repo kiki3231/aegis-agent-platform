@@ -30,6 +30,7 @@ func TestChatRetryFailsClosedWhenCheckpointCannotBeLoaded(t *testing.T) {
 	}{
 		{"read failure", nil, errors.New("checkpoint database unavailable"), "CHECKPOINT_READ_FAILED"},
 		{"corrupt payload", &runstore.Checkpoint{Kind: runstore.CheckpointPreTool, Payload: []byte(`{broken`)}, nil, "CHECKPOINT_INVALID"},
+		{"incomplete valid JSON", &runstore.Checkpoint{Kind: runstore.CheckpointPreLLM, Payload: []byte(`{}`)}, nil, "CHECKPOINT_INVALID"},
 		{"unknown kind", &runstore.Checkpoint{Kind: "future_checkpoint", Payload: []byte(`{"messages":[],"iteration":1}`)}, nil, "CHECKPOINT_INVALID"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
