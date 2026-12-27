@@ -44,6 +44,8 @@ function Invoke-FakeGo {
 
 function Invoke-FakeDrillSleep {}
 
+function Invoke-FakeDrillWebRequest { [pscustomobject]@{ StatusCode = 200; Content = "mock process metrics" } }
+
 function Invoke-FakeKubectl {
     $global:LASTEXITCODE = 0
     if (($args -contains "undo") -and $global:AegisDrillFailUndo) {
@@ -102,6 +104,11 @@ try {
     $global:AegisDrillFailStop = $true
     Assert-DrillOutcome "engine-failover.ps1" @{ SkipLoadProbe = $true } $true $true
     Assert-DrillOutcome "kill-owner-rto.ps1" @{} $true $true
+    Set-Alias -Name Invoke-WebRequest -Value Invoke-FakeDrillWebRequest -Scope Script
+    $redisRejected = $false
+    try { & (Join-Path $workspace "scripts/drills/redis-interrupt.ps1") | Out-Null } catch { $redisRejected = $true }
+    if (-not $redisRejected) { $failed.Add("redis-interrupt.ps1 continued after failed fault injection") }
+    Remove-Item Alias:Invoke-WebRequest
     $global:AegisDrillFailStop = $false
     Assert-DrillOutcome "kill-owner-rto.ps1" @{} $false $true
     Remove-Item Alias:Start-Sleep
