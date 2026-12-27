@@ -25,6 +25,8 @@ $state = Join-Path $evidence 'state.json'
 
 启动成功必须生成 `state.json`，且 Doctor 全部通过。仅有 PostgreSQL 进程存活不足以认定可用。状态文件中的 `urls.admin` 是本轮浏览器入口。两个 Engine 共用本轮独立依赖，Admin 连接 engine-a，engine-b 执行接管恢复。
 
+隔离环境显式设置 Admin 的 `spring.data.redis.timeout=2s` 和 `spring.data.redis.connect-timeout=2s`，用于验证应用尊重调用方配置。生产未设置这两个属性时保留原命令超时 60 秒、建连超时 10 秒，本验收设置不构成生产超时要求。
+
 外部模型边界使用 `provider_fixture.py` 的 OpenAI 兼容 HTTP 服务，应用自身的 HTTP 客户端、SSE 解析、ReAct、工具与持久化路径保持真实。Embedding 使用明确的 mock 模式。本验收不证明真实模型质量、外部 Embedding 质量或生产容量。
 
 ## Doctor

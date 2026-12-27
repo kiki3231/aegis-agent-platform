@@ -80,6 +80,13 @@ class StackContractTests(unittest.TestCase):
         for service in ("engine_a", "engine_b", "ingest", "mcp"):
             self.assertEqual(stack.IMAGES[service], "alpine:3.24")
 
+    def test_admin_explicit_redis_timeouts_are_exercised(self):
+        state = self.state()
+        state["project"] = "test-project"
+        environment = stack.compose_document(state, Path.cwd(), Path.cwd())["services"]["admin"]["environment"]
+        self.assertEqual(environment["SPRING_DATA_REDIS_TIMEOUT"], "2s")
+        self.assertEqual(environment["SPRING_DATA_REDIS_CONNECT_TIMEOUT"], "2s")
+
     def test_cached_images_are_inspected_without_pull_and_deduplicated(self):
         details = [{"Id": "sha256:verified", "RepoDigests": ["alpine@sha256:digest"], "RepoTags": ["alpine:3.24"]}]
         with tempfile.TemporaryDirectory() as directory, mock.patch.object(stack, "run", side_effect=["cached-id", json.dumps(details)]) as execute:
