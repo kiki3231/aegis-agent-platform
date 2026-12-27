@@ -14,7 +14,7 @@ func NewFromConfig(cfg *config.Config, log *slog.Logger) (Client, error) {
 		log = slog.Default()
 	}
 	mode := strings.ToLower(strings.TrimSpace(cfg.EmbedMode))
-	if mode == "" {
+	if mode == "" || mode == "auto" {
 		if cfg.EmbedAPIKey != "" && cfg.EmbedBaseURL != "" {
 			mode = "openai"
 		} else {
