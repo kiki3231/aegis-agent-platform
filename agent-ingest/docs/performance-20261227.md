@@ -2,7 +2,7 @@
 
 ## 测量范围
 
-2026-12-27 在 Windows amd64、Intel Core i9-13900HX、Go 1.25.0 与本地 Docker PostgreSQL/pgvector 上测量。使用独立临时 schema，结束后自动清理。验证库由本轮任务专门创建。
+2026-12-27 在 Windows amd64、Intel Core i9-13900HX、Go 1.26.4 与本地 Docker PostgreSQL/pgvector 上测量。基线和候选可执行文件均经 `go version -m` 确认使用 Go 1.26.4，模块声明的最低 Go 版本为 1.25.0。使用独立临时 schema，结束后自动清理。验证库由本轮任务专门创建。
 
 每个文档含 100 个切片，每片 1,200 个 ASCII 字符，每个向量含 1,536 维。路径覆盖 Inbox、文档合并、切片写入、待嵌入查询、向量写入、文档与 Outbox 原子完成。向量预先生成，所有运行使用相同数据。真实表结构与 HNSW 索引来自 `deploy/init.sql`。
 

@@ -64,8 +64,12 @@ func ParseDocIngest(raw []byte) (*DocIngest, error) {
 		{"external_id", m.ExternalID, 256},
 		{"title", m.Title, 512},
 		{"source", m.Source, 512},
+		{"content", m.Content, 0},
 	} {
-		if utf8.RuneCountInString(field.value) > field.limit {
+		if strings.IndexByte(field.value, 0) >= 0 {
+			return nil, fmt.Errorf("doc.ingest: %s contains NUL", field.name)
+		}
+		if field.limit > 0 && utf8.RuneCountInString(field.value) > field.limit {
 			return nil, fmt.Errorf("doc.ingest: %s exceeds %d characters", field.name, field.limit)
 		}
 	}
