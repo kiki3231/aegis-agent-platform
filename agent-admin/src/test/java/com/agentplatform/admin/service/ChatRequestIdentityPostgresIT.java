@@ -25,8 +25,11 @@ import org.springframework.transaction.annotation.EnableTransactionManagement;
 
 import javax.sql.DataSource;
 import java.lang.reflect.InvocationTargetException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.*;
 import java.util.concurrent.ScheduledExecutorService;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -63,6 +66,7 @@ class ChatRequestIdentityPostgresIT {
         execute("ALTER TABLE messages ALTER COLUMN created_at SET DEFAULT now()");
         execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_request_message_key ON messages(session_id,completion_key) WHERE completion_key IS NOT NULL");
         execute("CREATE TABLE agent_runs(id VARCHAR(64) PRIMARY KEY,request_id VARCHAR(128) UNIQUE,session_id VARCHAR(64),agent_id VARCHAR(64),status VARCHAR(32),trace_id VARCHAR(64),user_message TEXT)");
+        execute(migration());
     }
 
     @AfterAll
@@ -105,6 +109,135 @@ class ChatRequestIdentityPostgresIT {
 
         assertEquals("REQUEST_CONFLICT", failure.getCode());
         assertTrue(messages.findBySessionIdOrderByIdAsc(targetSession).isEmpty());
+    }
+
+    @Test
+    void requestBoundToAnotherAgentIsRejectedBeforeAppendingUser() throws Exception {
+        String session = id();
+        String requestId = id();
+        seedRun(session, requestId, id(), "FAILED");
+        execute("UPDATE agent_runs SET agent_id='2' WHERE request_id='" + requestId + "'");
+        var failure = assertThrows(ChatCommandService.ChatCommandException.class,
+                () -> prepare(commands(), request(session, requestId)));
+        assertEquals("REQUEST_CONFLICT", failure.getCode());
+        assertTrue(messages.findBySessionIdOrderByIdAsc(session).isEmpty());
+    }
+
+    @Test
+    void retryKeepsTheFirstTextAndTraceIncludingPositiveCutoff() throws Exception {
+        String session = id();
+        var request = request(session, id());
+        var commands = commands();
+        var first = prepare(commands, request);
+        request.setMessage("changed retry text");
+        var retry = prepare(commands, request);
+        request.setResumeFromSeq(3L);
+        var resume = prepare(commands, request);
+        assertEquals("original question", retry.request().getUserMessage());
+        assertEquals("original question", resume.request().getUserMessage());
+        assertEquals(first.traceId(), retry.traceId());
+        assertEquals(first.traceId(), resume.traceId());
+        assertEquals(1, messages.findBySessionIdOrderByIdAsc(session).size());
+    }
+
+    @Test
+    void concurrentFirstEntryKeepsOneTextAndTraceBeforeEngineCreatesRun() throws Exception {
+        String session = id();
+        String requestId = id();
+        var commands = commands();
+        var executor = Executors.newFixedThreadPool(6);
+        try {
+            var start = new CountDownLatch(1);
+            List<Future<ChatCommandService.PreparedChat>> results = new ArrayList<>();
+            for (int i = 0; i < 6; i++) {
+                int attempt = i;
+                results.add(executor.submit(() -> {
+                    start.await();
+                    var request = request(session, requestId); request.setMessage("first writer " + attempt);
+                    return prepare(commands, request);
+                }));
+            }
+            start.countDown();
+            Set<String> texts = new HashSet<>();
+            Set<String> traces = new HashSet<>();
+            for (var result : results) { var prepared = result.get(10, TimeUnit.SECONDS); texts.add(prepared.request().getUserMessage()); traces.add(prepared.traceId()); }
+            assertEquals(1, texts.size());
+            assertEquals(1, traces.size());
+            assertEquals(1, messages.findBySessionIdOrderByIdAsc(session).size());
+        } finally { executor.shutdownNow(); }
+    }
+
+    @Test
+    void globalRequestReservationCannotMoveToAnotherSessionBeforeRunExists() throws Exception {
+        String firstSession = id();
+        String secondSession = id();
+        String requestId = id();
+        var commands = commands();
+        prepare(commands, request(firstSession, requestId));
+        var failure = assertThrows(ChatCommandService.ChatCommandException.class,
+                () -> prepare(commands, request(secondSession, requestId)));
+        assertEquals("REQUEST_CONFLICT", failure.getCode());
+        assertEquals(1, messages.findBySessionIdOrderByIdAsc(firstSession).size());
+        assertTrue(messages.findBySessionIdOrderByIdAsc(secondSession).isEmpty());
+    }
+
+    @Test
+    void identicalTextFromDifferentRequestsKeepsBothUserTurns() throws Exception {
+        String session = id();
+        var commands = commands();
+        prepare(commands, request(session, id()));
+        prepare(commands, request(session, id()));
+        var transcript = messages.findBySessionIdOrderByIdAsc(session);
+        assertEquals(2, transcript.size());
+        assertEquals(2, transcript.stream().map(MessageEntity::getCompletionKey).distinct().count());
+    }
+
+    @Test
+    void legacyRunRetryDoesNotAppendOrRewriteUnknownOldUser() throws Exception {
+        String session = id();
+        String requestId = id();
+        var legacy = new MessageEntity(); legacy.setSessionId(session); legacy.setRole("user"); legacy.setContent("original question");
+        long legacyId = messages.save(legacy).getId();
+        String originalTrace = id();
+        seedRun(session, requestId, originalTrace, "FAILED");
+        var request = request(session, requestId); request.setMessage("changed retry");
+        var retry = prepare(commands(), request);
+        assertEquals(1, messages.findBySessionIdOrderByIdAsc(session).size());
+        assertEquals(legacyId, messages.findBySessionIdOrderByIdAsc(session).get(0).getId());
+        assertNull(messages.findById(legacyId).orElseThrow().getCompletionKey());
+        assertNull(messages.findById(legacyId).orElseThrow().getTraceId());
+        assertEquals("original question", retry.request().getUserMessage());
+        assertEquals(originalTrace, retry.traceId());
+    }
+
+    @Test
+    void migrationCanRepeatAndPreservesAmbiguousAndUnmappedOldUsers() throws Exception {
+        String session = id();
+        String uniqueRequest = id();
+        String uniqueTrace = id();
+        seedRun(session, uniqueRequest, uniqueTrace, "FAILED");
+        var unique = legacyUser(session, uniqueTrace);
+        String duplicateRequest = id();
+        String duplicateTrace = id();
+        seedRun(session, duplicateRequest, duplicateTrace, "SUCCEEDED");
+        var duplicate1 = legacyUser(session, duplicateTrace);
+        var duplicate2 = legacyUser(session, duplicateTrace);
+        var unknown = legacyUser(session, null);
+        execute(migration());
+        execute(migration());
+        assertEquals(4, messages.findBySessionIdOrderByIdAsc(session).size());
+        assertEquals("user-request:" + uniqueRequest, messages.findById(unique.getId()).orElseThrow().getCompletionKey());
+        for (var old : List.of(duplicate1, duplicate2, unknown)) assertNull(messages.findById(old.getId()).orElseThrow().getCompletionKey());
+    }
+
+    private MessageEntity legacyUser(String session, String trace) {
+        var user = new MessageEntity(); user.setSessionId(session); user.setRole("user"); user.setContent("original question"); user.setTraceId(trace);
+        return messages.save(user);
+    }
+
+    private static String migration() throws Exception {
+        Path path = Path.of(System.getProperty("basedir"), "..", "data", "migrations", "009_user_request_identity.sql");
+        return Files.exists(path) ? Files.readString(path) : "SELECT 1";
     }
 
     @SuppressWarnings("unchecked")
