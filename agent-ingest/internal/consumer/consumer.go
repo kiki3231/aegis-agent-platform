@@ -70,26 +70,25 @@ func (r *Runner) Run(ctx context.Context) error {
 			}
 			return err
 		}
-		if err := r.Handler.Handle(ctx, msg.Value); err != nil {
-			var perm *ingest.PermanentError
-			if errors.As(err, &perm) {
-				r.Log.Error("ingest_permanent_error_commit",
+		for {
+			if err := r.Handler.Handle(ctx, msg.Value); err != nil {
+				var perm *ingest.PermanentError
+				if errors.As(err, &perm) {
+					r.Log.Error("ingest_permanent_error_commit",
+						"topic", msg.Topic, "partition", msg.Partition, "offset", msg.Offset, "err", err)
+					break
+				}
+				r.Log.Error("ingest_handle_failed",
 					"topic", msg.Topic, "partition", msg.Partition, "offset", msg.Offset, "err", err)
-				if cerr := r.Reader.CommitMessages(ctx, msg); cerr != nil {
-					r.Log.Error("ingest_commit_failed", "offset", msg.Offset, "err", cerr)
-					return cerr
+				// 同分区提交较大 offset 会确认此前消息，必须先重试当前消息。
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(time.Second):
 				}
 				continue
 			}
-			r.Log.Error("ingest_handle_failed",
-				"topic", msg.Topic, "partition", msg.Partition, "offset", msg.Offset, "err", err)
-			// 瞬时失败不提交 → at-least-once 重投；Inbox 防重复 chunk
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(time.Second):
-			}
-			continue
+			break
 		}
 		if err := r.Reader.CommitMessages(ctx, msg); err != nil {
 			r.Log.Error("ingest_commit_failed", "offset", msg.Offset, "err", err)
