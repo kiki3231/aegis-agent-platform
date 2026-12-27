@@ -89,10 +89,11 @@ func NewRunnerWith(registry *tool.Registry, loop *planner.ReactLoop, opts Runner
 
 // RunExtras 阶段 2/3 恢复与审计相关可选参数。
 type RunExtras struct {
-	Checkpoints  planner.CheckpointSink
-	Resume       *planner.ResumeState
-	FencingToken int64
-	RunID        string
+	Checkpoints     planner.CheckpointSink
+	Resume          *planner.ResumeState
+	FencingToken    int64
+	RunID           string
+	AssertOwnership func(context.Context) error
 }
 
 // Run 执行一次会话轮次。Supervisor 模式自动注入 delegate_to_*，并施加总超时/token/并发骨架。
@@ -186,6 +187,7 @@ func (r *Runner) runOnce(
 		opts.Resume = extras.Resume
 		opts.FencingToken = extras.FencingToken
 		opts.RunID = extras.RunID
+		opts.AssertOwnership = extras.AssertOwnership
 	}
 
 	return r.loop.Run(runCtx, opts, tools, history, userMessage, emitter)

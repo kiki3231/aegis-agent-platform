@@ -22,15 +22,16 @@ import (
 
 // Options ReAct 循环配置
 type Options struct {
-	SessionID      string
-	RunID          string // 阶段 3：工具审计 / 幂等键关联 agent_runs
-	AgentName      string // supervisor 模式下的来源标识，单 Agent 为空
-	Model          string
-	Temperature    float64
-	SystemPrompt   string
-	MaxIterations  int
-	ConfirmTimeout time.Duration
-	TokenBudget    *TokenBudget // 多 Agent 共享预算，可为 nil
+	SessionID       string
+	RunID           string // 阶段 3：工具审计 / 幂等键关联 agent_runs
+	AgentName       string // supervisor 模式下的来源标识，单 Agent 为空
+	Model           string
+	Temperature     float64
+	SystemPrompt    string
+	MaxIterations   int
+	ConfirmTimeout  time.Duration
+	TokenBudget     *TokenBudget // 多 Agent 共享预算，可为 nil
+	AssertOwnership func(context.Context) error
 
 	// Checkpoints 可选：在 LLM/工具安全边界写入检查点（阶段 2）。
 	Checkpoints CheckpointSink
@@ -312,6 +313,9 @@ func (r *ReactLoop) Run(ctx context.Context, opts Options, tools []*tool.Tool, h
 }
 
 func (r *ReactLoop) callLLM(ctx context.Context, opts Options, req llm.Request, emitter Emitter) (*llm.Response, error) {
+	if err := assertOwnership(ctx, opts); err != nil {
+		return nil, err
+	}
 	streamCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	response, err := r.llmClient.Chat(streamCtx, req, func(chunk llm.StreamChunk) {
@@ -326,6 +330,16 @@ func (r *ReactLoop) callLLM(ctx context.Context, opts Options, req llm.Request, 
 		return nil, cause
 	}
 	return response, err
+}
+
+func assertOwnership(ctx context.Context, opts Options) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if opts.AssertOwnership != nil {
+		return opts.AssertOwnership(ctx)
+	}
+	return nil
 }
 
 // executeCalls 并发执行本轮全部 tool_calls，返回 tool role 消息（保持原顺序）
@@ -353,6 +367,9 @@ func (r *ReactLoop) executeCalls(ctx context.Context, opts Options, calls []llm.
 }
 
 func (r *ReactLoop) executeOne(ctx context.Context, opts Options, call llm.ToolCall, toolByName map[string]*tool.Tool, emitter Emitter) (string, error) {
+	if err := assertOwnership(ctx, opts); err != nil {
+		return "", err
+	}
 	args := json.RawMessage(call.Function.Arguments)
 	if err := EmitJSON(ctx, emitter, opts.SessionID, EventToolCall, opts.AgentName, map[string]any{
 		"call_id": call.ID, "tool": call.Function.Name, "arguments": args,
@@ -386,6 +403,9 @@ func (r *ReactLoop) executeOne(ctx context.Context, opts Options, call llm.ToolC
 		}
 	}
 
+	if err := assertOwnership(ctx, opts); err != nil {
+		return "", err
+	}
 	// span 不含工具参数原文（避免密钥进入 trace）
 	toolCtx, toolSpan := otelx.Start(ctx, otelx.SpanToolCall,
 		attribute.String("tool.name", call.Function.Name),

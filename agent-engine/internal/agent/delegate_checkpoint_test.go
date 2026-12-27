@@ -2,14 +2,20 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/agent-platform/agent-engine/internal/lease"
 	"github.com/agent-platform/agent-engine/internal/llm"
 	"github.com/agent-platform/agent-engine/internal/planner"
 	"github.com/agent-platform/agent-engine/internal/runstore"
+	"github.com/agent-platform/agent-engine/internal/tool"
+	"github.com/agent-platform/agent-engine/internal/toolinv"
 )
 
 func TestDelegatedWorkerKeepsRootCheckpointRecoverable(t *testing.T) {
@@ -78,5 +84,44 @@ func TestDelegatedWorkerKeepsRootCheckpointRecoverable(t *testing.T) {
 	}
 	if recoveredClient.calls != 2 {
 		t.Fatalf("recovery calls = %d, want replayed worker then root", recoveredClient.calls)
+	}
+}
+
+func TestDelegatedWorkerStopsSideEffectAfterOwnershipLoss(t *testing.T) {
+	client := &recordingLLM{steps: []llm.Response{
+		{ToolCalls: []llm.ToolCall{{ID: "delegate", Function: llm.FunctionCall{Name: "delegate_to_worker", Arguments: `{"task":"write"}`}}}},
+		{Content: "worker plans a write", ToolCalls: []llm.ToolCall{{ID: "write", Function: llm.FunctionCall{Name: "write", Arguments: `{}`}}}},
+		{Content: "worker done"}, {Content: "root done"},
+	}}
+	var lost, executed atomic.Bool
+	runner := newTestRunner(client, 1)
+	runner.registry.Register(&tool.Tool{
+		Def:     tool.Definition{ID: 100, Name: "write", Type: "builtin", ReadOnly: false},
+		Handler: func(context.Context, json.RawMessage) (string, error) { executed.Store(true); return "written", nil },
+	})
+	executor := tool.NewExecutor(nil, time.Second)
+	executor.SetTracker(toolinv.NewTracker(toolinv.NewMemoryStore(), toolinv.NewMemoryDeduper()))
+	runner.loop = planner.NewReactLoop(client, executor, planner.NewContextManager(24000, 0.7, nil), planner.NewConfirmHub())
+	assertOwner := func(context.Context) error {
+		if lost.Load() {
+			return lease.ErrFenced
+		}
+		return nil
+	}
+	sink := planner.CheckpointSinkFunc(func(ctx context.Context, _ string, _ []byte) error { return assertOwner(ctx) })
+	emitter := planner.EmitterFunc(func(_ context.Context, event planner.Event) error {
+		if event.AgentName == "worker" && event.Type == planner.EventThought {
+			lost.Store(true)
+		}
+		return nil
+	})
+	definition := &Definition{Mode: "supervisor", MaxIterations: 5, Workers: []WorkerDef{{Name: "worker", Definition: &Definition{ToolIDs: []int64{100}, MaxIterations: 3}}}}
+	_, err := runner.Run(context.Background(), "session", "", definition, nil, "delegate", nil, emitter,
+		&RunExtras{RunID: "run", FencingToken: 37, Checkpoints: sink, AssertOwnership: assertOwner})
+	if !errors.Is(err, lease.ErrFenced) {
+		t.Fatalf("error = %v, want fencing", err)
+	}
+	if executed.Load() {
+		t.Fatal("worker side effect executed after ownership was lost")
 	}
 }
