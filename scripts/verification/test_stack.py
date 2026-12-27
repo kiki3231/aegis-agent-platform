@@ -1,0 +1,143 @@
+"""Safety and lifecycle contracts for the disposable Docker harness."""
+
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+
+
+SPEC = importlib.util.spec_from_file_location("verification_stack", Path(__file__).with_name("stack.py"))
+stack = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(stack)
+
+
+class StackContractTests(unittest.TestCase):
+    def state(self):
+        identifier = "12345678-1234-4123-8123-123456789abc"
+        prefix = "aegis-e2e-" + identifier[:12]
+        return {"id": identifier, "containers": {service: prefix + "-" + service.replace("_", "-") for service in stack.SERVICES},
+                "network": prefix + "-net", "phase": "ready"}
+
+    def test_missing_state_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(ValueError, "does not exist"):
+                stack.load_state(Path(directory) / "missing.json")
+
+    def test_relative_state_path_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "absolute path"):
+            stack.absolute_path("state.json")
+
+    def test_resource_names_must_match_full_state_identity(self):
+        state = self.state()
+        state["containers"]["postgres"] = "ap-postgres"
+        with self.assertRaisesRegex(ValueError, "resource names"):
+            stack.validate_state(state)
+
+    def test_wrong_label_is_refused_before_any_deletion(self):
+        state = self.state()
+        response = subprocess.CompletedProcess([], 0, json.dumps([{"Config": {"Labels": {stack.LABEL: "another-run"}}}]), "")
+        with mock.patch.object(stack.subprocess, "run", return_value=response), mock.patch.object(stack, "run") as mutation:
+            with self.assertRaisesRegex(ValueError, "mismatched ownership label"):
+                stack.cleanup(state, Path("unused.json"))
+            mutation.assert_not_called()
+
+    def test_complete_resource_set_is_checked_before_deletion(self):
+        state = self.state()
+        with mock.patch.object(stack, "inspect_owned", side_effect=[{"Id": "owned-container"}, ValueError("wrong label")]), mock.patch.object(stack, "run") as mutation:
+            with self.assertRaises(ValueError):
+                stack.cleanup(state, Path("unused.json"))
+            mutation.assert_not_called()
+
+    def test_repeated_cleanup_is_safe(self):
+        state = self.state()
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(stack, "inspect_owned", return_value=None), mock.patch.object(stack, "run") as mutation:
+            path = Path(directory) / "state.json"
+            stack.cleanup(state, path)
+            stack.cleanup(state, path)
+            self.assertEqual(state["phase"], "cleaned")
+            mutation.assert_not_called()
+
+    def test_existing_ready_launch_only_observes(self):
+        state = self.state()
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(stack, "doctor") as doctor, mock.patch.object(stack, "run") as mutation:
+            path = Path(directory) / "state.json"
+            stack.write_json(path, state)
+            self.assertEqual(stack.launch(path, path.parent), state)
+            doctor.assert_called_once()
+            mutation.assert_not_called()
+
+    def test_nonzero_native_exit_is_failure(self):
+        response = subprocess.CompletedProcess([], 9, "partial output", "required operation failed")
+        with mock.patch.object(stack.subprocess, "run", return_value=response):
+            with self.assertRaisesRegex(RuntimeError, "exited 9"):
+                stack.run("docker", "version")
+
+    def test_native_timeout_is_failure(self):
+        with mock.patch.object(stack.subprocess, "run", side_effect=subprocess.TimeoutExpired("docker", 3)):
+            with self.assertRaisesRegex(RuntimeError, "timed out"):
+                stack.run("docker", "version", timeout=3)
+
+    def test_launch_failure_captures_before_cleanup_even_when_capture_fails(self):
+        actions = []
+        with tempfile.TemporaryDirectory() as directory:
+            binaries = Path(directory) / "bin"
+            binaries.mkdir()
+            for name in ("engine", "ingest", "mcp-demo", "admin.jar"):
+                (binaries / name).write_bytes(b"verified")
+            state_path = Path(directory) / "state.json"
+            def capture(state, path):
+                actions.append("capture")
+                raise RuntimeError("capture unavailable")
+            def cleanup(state, path):
+                actions.append("cleanup")
+            with mock.patch.object(stack, "binary_manifest"), mock.patch.object(stack, "run", side_effect=["commit", RuntimeError("compose failed")]), mock.patch.object(stack, "capture", side_effect=capture), mock.patch.object(stack, "cleanup", side_effect=cleanup):
+                with self.assertRaisesRegex(RuntimeError, "Launch failed"):
+                    stack.launch(state_path, binaries)
+            self.assertEqual(actions, ["capture", "cleanup"])
+            self.assertEqual(stack.load_state(state_path)["phase"], "launch_failed")
+
+    def test_doctor_checks_recorded_commit_before_live_inspection(self):
+        state = self.state()
+        state.update({"commit": "running-commit", "binaries": "recorded-binaries"})
+        with mock.patch.object(stack, "binary_manifest", side_effect=ValueError("stop after provenance")) as manifest, mock.patch.object(stack, "inspect_owned") as inspect:
+            with self.assertRaisesRegex(ValueError, "provenance"):
+                stack.doctor(state, Path("unused.json"))
+            manifest.assert_called_once_with("recorded-binaries", "running-commit")
+            inspect.assert_not_called()
+
+    def test_manifest_rejects_commit_mismatch_and_modified_binary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            binaries = Path(directory)
+            artifacts = []
+            for name in ("engine", "ingest", "mcp-demo", "admin.jar"):
+                (binaries / name).write_bytes(name.encode())
+                artifacts.append({"name": name, "sha256": hashlib.sha256(name.encode()).hexdigest()})
+            stack.write_json(binaries / "manifest.json", {"commit": "recorded", "checks": [{"passed": True}], "binaries": artifacts})
+            self.assertEqual(stack.binary_manifest(binaries, "recorded")["commit"], "recorded")
+            with self.assertRaisesRegex(ValueError, "recorded commit"):
+                stack.binary_manifest(binaries, "different")
+            (binaries / "engine").write_bytes(b"modified")
+            with self.assertRaisesRegex(ValueError, "hash differs"):
+                stack.binary_manifest(binaries, "recorded")
+
+    def test_cleanup_uses_immutable_ids_and_continues_after_failure(self):
+        state = self.state()
+        identifiers = [{"Id": "container-" + str(i)} for i in range(len(stack.SERVICES))]
+        network = {"Id": "network-id"}
+        inspections = identifiers + [network] + [dict(item) for item in reversed(identifiers)] + [network]
+        mutations = [RuntimeError("one removal failed")] + [""] * len(stack.SERVICES)
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(stack, "inspect_owned", side_effect=inspections), mock.patch.object(stack, "run", side_effect=mutations) as mutation:
+            with self.assertRaisesRegex(RuntimeError, "Cleanup incomplete"):
+                stack.cleanup(state, Path(directory) / "state.json")
+            self.assertEqual(state["phase"], "cleanup_failed")
+            self.assertEqual(mutation.call_count, len(stack.SERVICES) + 1)
+            self.assertEqual(mutation.call_args_list[0].args[-1], "container-9")
+            self.assertEqual(mutation.call_args_list[-1].args[-1], "network-id")
+
+
+if __name__ == "__main__":
+    unittest.main()
