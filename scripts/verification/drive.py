@@ -4,6 +4,7 @@ import argparse
 import concurrent.futures
 import json
 from pathlib import Path
+import re
 import subprocess
 import time
 import urllib.error
@@ -80,7 +81,9 @@ class Driver:
             self.tokens[role] = response["access_token"]
 
     def docker(self, *arguments):
-        return subprocess.run(["docker", *arguments], check=True, timeout=90, capture_output=True, text=True, encoding="utf-8").stdout.strip()
+        completed = subprocess.run(["docker", *arguments], check=True, timeout=90, capture_output=True, text=True, encoding="utf-8")
+        output = completed.stdout + completed.stderr if arguments and arguments[0] == "logs" else completed.stdout
+        return output.strip()
 
     def owned_container(self, service):
         name = self.state["containers"][service]
@@ -231,14 +234,46 @@ class Driver:
         versions = self.api("GET", f"/api/v1/agents/{supervisor}/versions")
         frozen = json.loads(versions[0]["workers"]) if isinstance(versions[0]["workers"], str) else versions[0]["workers"]
         require(frozen[0].get("definition") and frozen[0].get("agent_version") == 1, "worker definition was not frozen")
-        name = self.prefix + "-mcp"
-        self.api("POST", "/api/v1/mcp-servers", {"name": name, "transport": "streamable_http", "endpoint": "http://mcp:18080", "status": "active"})
-        self.wait("MCP outbox publication", lambda: self.sql(f"SELECT count(*) FROM outbox_events WHERE aggregate_type='mcp_server' AND status='PUBLISHED'") != "0")
-        # The catalog watch and MCP tools/list are asynchronous production boundaries.
-        self.wait("MCP attachment", lambda: "mcp_attach" in self.docker("logs", self.owned_container("engine_a")), timeout=30)
+        private_name = self.prefix + "-mcp-http-private"
+        self.register_mcp({"name": private_name, "transport": "streamable_http", "endpoint": "http://mcp:18080", "status": "active"})
+        for service in ("engine_a", "engine_b"):
+            rejected = self.wait("private HTTP MCP rejection on " + service,
+                lambda service=service: self.mcp_log(service, "mcp_apply_spec_failed", private_name), timeout=30)
+            require("禁止访问内网地址" in rejected, "private HTTP MCP failed without an SSRF rejection")
+            require(not self.mcp_log(service, "mcp_attached", private_name), "private HTTP MCP bypassed SSRF guard")
+            self.actions.append({"evidence": "MCP private HTTP rejected", "service": service, "server": private_name, "log": rejected})
+
+        name = self.prefix + "-mcp-stdio"
+        require(self.state.get("mcp_stdio_command") == "/app/mcp-demo", "verification stack must include a manifest-verified stdio binary")
+        self.register_mcp({"name": name, "transport": "stdio", "endpoint": "/app/mcp-demo", "args": ["-mode=stdio"], "status": "active"})
+        # mcp_attached is emitted only after a real MCP tools/list installs the tools.
+        for service in ("engine_a", "engine_b"):
+            attached = self.wait("stdio MCP tools/list on " + service,
+                lambda service=service: self.mcp_log(service, "mcp_attached", name), timeout=30)
+            require("tools=2" in attached and "transport=stdio" in attached, "stdio MCP tool catalog is incomplete")
+            self.actions.append({"evidence": "MCP stdio tools/list completed", "service": service, "server": name, "log": attached})
         agent = self.create_agent("mcp", mcpServers=[name])
         events, _ = self.chat(agent, "[mcp] echo verification")
         require("verification-mcp-echo" in json.dumps(self.event(events, "tool_result")), "MCP call result missing")
+
+    def register_mcp(self, configuration):
+        server = self.api("POST", "/api/v1/mcp-servers", configuration)
+        identifier = int(server["id"])
+        self.wait("MCP outbox publication for " + configuration["name"], lambda: self.sql(
+            f"SELECT count(*) FROM outbox_events WHERE aggregate_type='mcp_server' AND aggregate_id='{identifier}' AND status='PUBLISHED'") == "1")
+        value = self.docker("exec", self.owned_container("etcd"), "etcdctl", "--endpoints=http://localhost:2379",
+            "get", "/agent-platform/mcp-servers/" + configuration["name"], "--print-value-only")
+        observed = json.loads(value)
+        require(all(observed.get(key) == expected for key, expected in configuration.items()), "MCP etcd catalog differs from public API configuration")
+        self.actions.append({"evidence": "MCP Outbox published to etcd", "server_id": identifier, "configuration": observed})
+
+    def mcp_log(self, service, message, server):
+        logs = self.docker("logs", self.owned_container(service))
+        for line in logs.splitlines():
+            if re.search(r"(?:^|\s)msg=" + re.escape(message) + r"(?:\s|$)", line) and re.search(
+                    r"(?:^|\s)server=" + re.escape(server) + r"(?:\s|$)", line):
+                return line
+        return ""
 
     def confirmation(self):
         name = "verify_confirm_" + uuid.uuid4().hex[:8]

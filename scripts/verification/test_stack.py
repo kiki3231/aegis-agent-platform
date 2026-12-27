@@ -84,6 +84,27 @@ class StackContractTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "loopback-only"):
                 stack.resolve_ports(state)
 
+    def test_both_engines_receive_verified_readonly_stdio_binary(self):
+        state = self.state()
+        state["project"] = "test-project"
+        binaries = Path.cwd() / "verified-bin"
+        document = stack.compose_document(state, Path.cwd(), binaries)
+        for name in ("engine-a", "engine-b"):
+            bindings = document["services"][name]["volumes"]
+            self.assertIn(stack.bind(binaries / "mcp-demo", "/app/mcp-demo"), bindings)
+
+    def test_doctor_rejects_engine_stdio_binary_hash_mismatch(self):
+        state = self.state()
+        state.update({"commit": "recorded", "binaries": "verified-bin", "mcp_stdio_command": "/app/mcp-demo"})
+        manifest = {"binaries": [{"name": "engine", "sha256": "engine-hash"}, {"name": "mcp-demo", "sha256": "demo-hash"}]}
+        network = {"Id": "network-id", "Name": state["network"]}
+        container = {"State": {"Running": True}, "Image": "image", "Config": {"Image": "test"}, "Created": "now"}
+        state["containers"] = {"engine_a": state["containers"]["engine_a"]}
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(stack, "binary_manifest", return_value=manifest), mock.patch.object(stack, "inspect_owned", side_effect=[network, container]), mock.patch.object(stack, "resolve_ports"), mock.patch.object(stack, "run", side_effect=["engine-hash /proc/1/exe", "wrong-hash /app/mcp-demo"]) as execute:
+            with self.assertRaisesRegex(ValueError, "stdio.*recorded build"):
+                stack.doctor(state, Path(directory) / "state.json")
+            self.assertEqual(execute.call_args.args[-1], "/app/mcp-demo")
+
     def test_repeated_cleanup_is_safe(self):
         state = self.state()
         with tempfile.TemporaryDirectory() as directory, mock.patch.object(stack, "inspect_owned", return_value=None), mock.patch.object(stack, "run") as mutation:
