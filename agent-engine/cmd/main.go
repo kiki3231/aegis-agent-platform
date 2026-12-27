@@ -144,7 +144,7 @@ func main() {
 		slog.Warn("mcp_etcd_watcher_skip", "err", err)
 	}
 
-	var runs runstore.Store = runstore.NewMemoryStore()
+	var runs runstore.OwnedStore = runstore.NewMemoryStore()
 	var invStore toolinv.Store = toolinv.NewMemoryStore()
 	var ragStore rag.Store = rag.NewMemoryStore()
 	var pgChecker health.Checker
