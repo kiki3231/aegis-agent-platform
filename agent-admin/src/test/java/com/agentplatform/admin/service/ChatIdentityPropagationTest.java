@@ -21,6 +21,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.AbstractExecutorService;
 import java.util.concurrent.TimeUnit;
 
@@ -43,6 +44,11 @@ class ChatIdentityPropagationTest {
         when(redis.opsForValue()).thenReturn(values);
         when(values.setIfAbsent(anyString(), anyString(), any(Duration.class))).thenReturn(true);
         when(messages.findBySessionIdOrderByIdAsc(anyString())).thenReturn(List.of());
+        when(messages.reserveUserRequest(anyString(), anyString(), anyString(), anyString())).thenAnswer(inv -> {
+            var question = new MessageEntity(); question.setSessionId(inv.getArgument(0)); question.setRole("user");
+            question.setContent(inv.getArgument(1)); question.setTraceId(inv.getArgument(2)); question.setRequestKey(inv.getArgument(3));
+            return Optional.of(question);
+        });
         AgentVersionEntity version = new AgentVersionEntity();
         version.setVersion(1);
         when(agents.getPublishedVersion(1L)).thenReturn(version);
@@ -69,12 +75,12 @@ class ChatIdentityPropagationTest {
         ArgumentCaptor<SessionEntity> stored = ArgumentCaptor.forClass(SessionEntity.class);
         verify(sessions).save(stored.capture());
         assertEquals("authenticated-user", stored.getValue().getUserId());
-        ArgumentCaptor<MessageEntity> question = ArgumentCaptor.forClass(MessageEntity.class);
-        verify(messages).save(question.capture());
+        ArgumentCaptor<String> questionTrace = ArgumentCaptor.forClass(String.class);
+        verify(messages).reserveUserRequest(anyString(), eq("hello"), questionTrace.capture(), anyString());
         ArgumentCaptor<AgentRequest> sent = ArgumentCaptor.forClass(AgentRequest.class);
         verify(grpc).streamChatAsync(sent.capture(), any(), any(), any(), any(), any(), any());
-        assertNotNull(question.getValue().getTraceId());
-        assertEquals(sent.getValue().getTraceId(), question.getValue().getTraceId());
+        assertNotNull(questionTrace.getValue());
+        assertEquals(sent.getValue().getTraceId(), questionTrace.getValue());
     }
 
     private static class ManualExecutor extends AbstractExecutorService {

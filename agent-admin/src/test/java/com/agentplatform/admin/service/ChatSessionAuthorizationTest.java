@@ -3,6 +3,7 @@ package com.agentplatform.admin.service;
 import com.agentplatform.admin.dto.ChatRequest;
 import com.agentplatform.admin.entity.AgentVersionEntity;
 import com.agentplatform.admin.entity.SessionEntity;
+import com.agentplatform.admin.entity.MessageEntity;
 import com.agentplatform.admin.repository.MessageRepository;
 import com.agentplatform.admin.repository.SessionRepository;
 import com.agentplatform.admin.service.chat.ChatCommandService;
@@ -55,6 +56,11 @@ class ChatSessionAuthorizationTest {
         when(agents.getPublishedVersion(anyLong())).thenReturn(version);
         MessageRepository messages = mock(MessageRepository.class);
         when(messages.findBySessionIdOrderByIdAsc(anyString())).thenReturn(List.of());
+        when(messages.reserveUserRequest(anyString(), anyString(), anyString(), anyString())).thenAnswer(inv -> {
+            var question = new MessageEntity(); question.setSessionId(inv.getArgument(0)); question.setRole("user");
+            question.setContent(inv.getArgument(1)); question.setTraceId(inv.getArgument(2)); question.setRequestKey(inv.getArgument(3));
+            return Optional.of(question);
+        });
         ChatCommandService commands = new ChatCommandService(sessions, messages, agents, redis,
                 new ObjectMapper(), 120, mock(ScheduledExecutorService.class));
         ChatGrpcClient grpc = mock(ChatGrpcClient.class);
@@ -79,6 +85,9 @@ class ChatSessionAuthorizationTest {
             verifyNoInteractions(grpc);
             verify(relay).completeWithError(any(), eq(outcome), anyString());
             verify(messages, never()).save(any());
+            verify(messages, never()).reserveUserRequest(anyString(), anyString(), anyString(), anyString());
+            verify(messages, never()).findRunRequestIdentity(anyString());
+            verify(messages, never()).runIdExists(anyString());
             verify(messages, never()).findBySessionIdOrderByIdAsc(anyString());
             assertEquals(1, bridge.availableInFlightPermits());
         }

@@ -3,6 +3,7 @@ package com.agentplatform.admin.service;
 import com.agentplatform.admin.config.ChatExecutorConfig;
 import com.agentplatform.admin.dto.ChatRequest;
 import com.agentplatform.admin.entity.AgentVersionEntity;
+import com.agentplatform.admin.entity.MessageEntity;
 import com.agentplatform.admin.repository.MessageRepository;
 import com.agentplatform.admin.repository.SessionRepository;
 import com.agentplatform.admin.service.chat.ChatCommandService;
@@ -17,6 +18,7 @@ import org.springframework.data.redis.core.script.DefaultRedisScript;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.AbstractExecutorService;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -189,6 +191,11 @@ class ChatSessionLeaseTest {
             version.setVersion(1);
             when(agents.getPublishedVersion(1L)).thenReturn(version);
             when(messages.findBySessionIdOrderByIdAsc(anyString())).thenReturn(List.of());
+            when(messages.reserveUserRequest(anyString(), anyString(), anyString(), anyString())).thenAnswer(inv -> {
+                var question = new MessageEntity(); question.setSessionId(inv.getArgument(0)); question.setRole("user");
+                question.setContent(inv.getArgument(1)); question.setTraceId(inv.getArgument(2)); question.setRequestKey(inv.getArgument(3));
+                return Optional.of(question);
+            });
             ChatCommandService commands = new ChatCommandService(mock(SessionRepository.class), messages,
                     agents, redis, new ObjectMapper(), 1, scheduler);
             bridge = new ChatBridgeService(commands, grpc, relay, new DirectExecutor(), 2);

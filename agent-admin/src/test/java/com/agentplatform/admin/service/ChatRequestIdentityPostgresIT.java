@@ -124,6 +124,35 @@ class ChatRequestIdentityPostgresIT {
     }
 
     @Test
+    void existingRunIdCannotCreateAUserForAnotherRequest() throws Exception {
+        String session = id();
+        String runId = seedRun(session, id(), id(), "FAILED");
+        var request = request(session, id()); request.setRunId(runId);
+        var failure = assertThrows(ChatCommandService.ChatCommandException.class,
+                () -> prepare(commands(), request),
+                () -> "user rows after conflicting run=" + messages.findBySessionIdOrderByIdAsc(session).size());
+        assertEquals("REQUEST_CONFLICT", failure.getCode());
+        assertTrue(messages.findBySessionIdOrderByIdAsc(session).isEmpty());
+    }
+
+    @Test
+    void existingRequestKeepsFirstWinsWhenTheExplicitRunIdDiffers() throws Exception {
+        String session = id();
+        String requestId = id();
+        String originalTrace = id();
+        String authoritativeRun = seedRun(session, requestId, originalTrace, "SUCCEEDED");
+        String suppliedRun = seedRun(id(), id(), id(), "FAILED");
+        var request = request(session, requestId); request.setRunId(suppliedRun); request.setMessage("changed retry");
+        var prepared = prepare(commands(), request);
+        assertNotEquals(authoritativeRun, suppliedRun);
+        assertEquals(suppliedRun, prepared.request().getRunId(), "preserve the field forwarded to Engine");
+        assertEquals(requestId, prepared.request().getRequestId());
+        assertEquals("original question", prepared.request().getUserMessage());
+        assertEquals(originalTrace, prepared.traceId());
+        assertTrue(messages.findBySessionIdOrderByIdAsc(session).isEmpty());
+    }
+
+    @Test
     void retryKeepsTheFirstTextAndTraceIncludingPositiveCutoff() throws Exception {
         String session = id();
         var request = request(session, id());
@@ -168,6 +197,64 @@ class ChatRequestIdentityPostgresIT {
     }
 
     @Test
+    void concurrentDifferentSessionsCanReserveOnlyOneGlobalRequest() throws Exception {
+        String requestId = id();
+        var commands = commands();
+        var executor = Executors.newFixedThreadPool(6);
+        try {
+            var start = new CountDownLatch(1);
+            List<Future<Boolean>> results = new ArrayList<>();
+            List<String> sessions = new ArrayList<>();
+            for (int i = 0; i < 6; i++) {
+                String session = id(); sessions.add(session);
+                results.add(executor.submit(() -> {
+                    start.await();
+                    try { prepare(commands, request(session, requestId)); return true; }
+                    catch (ChatCommandService.ChatCommandException conflict) { assertEquals("REQUEST_CONFLICT", conflict.getCode()); return false; }
+                }));
+            }
+            start.countDown();
+            int accepted = 0;
+            for (var result : results) if (result.get(10, TimeUnit.SECONDS)) accepted++;
+            assertEquals(1, accepted);
+            assertEquals(1, sessions.stream().mapToInt(session -> messages.findBySessionIdOrderByIdAsc(session).size()).sum());
+        } finally { executor.shutdownNow(); }
+    }
+
+    @Test
+    void maximumLengthRequestKeyAndPositiveFirstCutoffKeepTheirIdentity() throws Exception {
+        String session = id();
+        String requestId = "r".repeat(128);
+        var request = request(session, requestId); request.setResumeFromSeq(4L);
+        var commands = commands();
+        var first = prepare(commands, request);
+        request.setResumeFromSeq(0L);
+        var retry = prepare(commands, request);
+        var transcript = messages.findBySessionIdOrderByIdAsc(session);
+        assertEquals(1, transcript.size());
+        assertEquals(requestId, transcript.get(0).getRequestKey());
+        assertEquals(first.traceId(), retry.traceId());
+    }
+
+    @Test
+    void nextTurnHistoryContainsOneOriginalQuestionAfterZeroCutoffReplay() throws Exception {
+        String session = id();
+        String requestId = id();
+        var commands = commands();
+        var request = request(session, requestId);
+        var first = prepare(commands, request);
+        String runId = seedRun(session, requestId, first.traceId(), "SUCCEEDED");
+        messages.insertAssistantIfAbsent(session, "answer", first.traceId(), "run:" + runId);
+        prepare(commands, request);
+        var nextRequest = request(session, id()); nextRequest.setMessage("follow-up");
+        var next = prepare(commands, nextRequest);
+        assertEquals(List.of("user", "assistant"), next.request().getHistoryList().stream().map(com.agentplatform.admin.grpc.HistoryMessage::getRole).toList());
+        assertEquals("original question", next.request().getHistory(0).getContent());
+        assertEquals("answer", next.request().getHistory(1).getContent());
+        assertEquals(3, messages.findBySessionIdOrderByIdAsc(session).size());
+    }
+
+    @Test
     void globalRequestReservationCannotMoveToAnotherSessionBeforeRunExists() throws Exception {
         String firstSession = id();
         String secondSession = id();
@@ -189,7 +276,7 @@ class ChatRequestIdentityPostgresIT {
         prepare(commands, request(session, id()));
         var transcript = messages.findBySessionIdOrderByIdAsc(session);
         assertEquals(2, transcript.size());
-        assertEquals(2, transcript.stream().map(MessageEntity::getCompletionKey).distinct().count());
+        assertEquals(2, transcript.stream().map(MessageEntity::getRequestKey).distinct().count());
     }
 
     @Test
@@ -205,9 +292,34 @@ class ChatRequestIdentityPostgresIT {
         assertEquals(1, messages.findBySessionIdOrderByIdAsc(session).size());
         assertEquals(legacyId, messages.findBySessionIdOrderByIdAsc(session).get(0).getId());
         assertNull(messages.findById(legacyId).orElseThrow().getCompletionKey());
+        assertNull(messages.findById(legacyId).orElseThrow().getRequestKey());
         assertNull(messages.findById(legacyId).orElseThrow().getTraceId());
         assertEquals("original question", retry.request().getUserMessage());
         assertEquals(originalTrace, retry.traceId());
+    }
+
+    @Test
+    void legacyRunWithoutTraceKeepsItsAuthoritativeEmptyTrace() throws Exception {
+        String session = id();
+        String requestId = id();
+        seedRun(session, requestId, "", "FAILED");
+        var commands = commands();
+        assertEquals("", prepare(commands, request(session, requestId)).traceId());
+        assertEquals("", prepare(commands, request(session, requestId)).traceId());
+        assertTrue(messages.findBySessionIdOrderByIdAsc(session).isEmpty());
+    }
+
+    @Test
+    void retryWithoutReturnedSessionDoesNotInferOrMoveTheOriginalSession() throws Exception {
+        String requestId = id();
+        var request = request(null, requestId);
+        var commands = commands();
+        var first = prepare(commands, request);
+        var failure = assertThrows(ChatCommandService.ChatCommandException.class, () -> prepare(commands, request));
+        assertEquals("REQUEST_CONFLICT", failure.getCode());
+        assertNull(request.getSessionId());
+        assertEquals(1, messages.findBySessionIdOrderByIdAsc(first.sessionId()).size());
+        assertEquals(1, messages.findAll().stream().filter(m -> requestId.equals(m.getRequestKey())).count());
     }
 
     @Test
@@ -226,8 +338,57 @@ class ChatRequestIdentityPostgresIT {
         execute(migration());
         execute(migration());
         assertEquals(4, messages.findBySessionIdOrderByIdAsc(session).size());
-        assertEquals("user-request:" + uniqueRequest, messages.findById(unique.getId()).orElseThrow().getCompletionKey());
-        for (var old : List.of(duplicate1, duplicate2, unknown)) assertNull(messages.findById(old.getId()).orElseThrow().getCompletionKey());
+        assertEquals(uniqueRequest, messages.findById(unique.getId()).orElseThrow().getRequestKey());
+        for (var old : List.of(duplicate1, duplicate2, unknown)) assertNull(messages.findById(old.getId()).orElseThrow().getRequestKey());
+    }
+
+    @Test
+    void migrations007Through009UpgradeOldColumnsAndCanAllRepeat() throws Exception {
+        String legacySchema = schema + "_legacy";
+        execute("CREATE SCHEMA " + legacySchema);
+        try (var connection = dataSource.getConnection(); var statement = connection.createStatement()) {
+            statement.execute("SET search_path TO " + legacySchema);
+            statement.execute("CREATE TABLE messages(id BIGSERIAL PRIMARY KEY,session_id VARCHAR(64),role VARCHAR(16),content TEXT,trace_id VARCHAR(64),tool_calls JSONB,tool_results JSONB)");
+            statement.execute("CREATE TABLE agent_runs(id VARCHAR(64),request_id VARCHAR(128),session_id VARCHAR(64),trace_id VARCHAR(64),status VARCHAR(32))");
+            statement.execute("CREATE TABLE run_events(run_id VARCHAR(64),event_seq BIGINT,event_type VARCHAR(32),data JSONB,agent_name VARCHAR(128))");
+            statement.execute("INSERT INTO agent_runs VALUES('old-run','old-request','old-session','old-trace','SUCCEEDED')");
+            statement.execute("INSERT INTO messages(session_id,role,content,trace_id) VALUES('old-session','user','question','old-trace'),('old-session','assistant','answer','old-trace'),('old-session','user','unmapped',NULL)");
+            statement.execute("INSERT INTO messages(session_id,role,content,trace_id,tool_calls) VALUES('old-session','assistant','','old-trace','[{\"id\":\"old-call\"}]')");
+            statement.execute("INSERT INTO run_events VALUES('old-run',1,'tool_call','{\"call_id\":\"old-call\"}','')");
+            for (int repeat = 0; repeat < 2; repeat++) for (String name : List.of("007_message_completions.sql", "008_tool_event_materialization.sql", "009_user_request_identity.sql")) {
+                statement.execute(Files.readString(Path.of(System.getProperty("basedir"), "..", "data", "migrations", name)));
+            }
+            try (var rows = statement.executeQuery("SELECT COUNT(*),COUNT(request_key),COUNT(completion_key),MIN(request_key) FROM messages")) {
+                assertTrue(rows.next()); assertEquals(4, rows.getInt(1)); assertEquals(1, rows.getInt(2)); assertEquals(2, rows.getInt(3)); assertEquals("old-request", rows.getString(4));
+            }
+            try (var rows = statement.executeQuery("INSERT INTO messages(session_id,role,content,trace_id,request_key) VALUES('other-session','user','changed','changed','old-request') ON CONFLICT(request_key) WHERE role='user' AND request_key IS NOT NULL DO UPDATE SET request_key=EXCLUDED.request_key WHERE messages.session_id=EXCLUDED.session_id RETURNING id")) {
+                assertFalse(rows.next());
+            }
+        } finally { execute("DROP SCHEMA IF EXISTS " + legacySchema + " CASCADE"); }
+    }
+
+    @Test
+    void allFreshInitializationScriptsCreateIndependentGlobalUserIdentity() throws Exception {
+        int index = 0;
+        for (String script : List.of("data/init-core.sql", "data/init.sql", "deploy/init.sql")) {
+            String freshSchema = schema + "_fresh_" + index++;
+            execute("CREATE SCHEMA " + freshSchema);
+            try (var connection = dataSource.getConnection(); var statement = connection.createStatement()) {
+                statement.execute("SET search_path TO " + freshSchema);
+                statement.execute("CREATE TABLE sessions(id VARCHAR(64) PRIMARY KEY)");
+                String sql = Files.readString(Path.of(System.getProperty("basedir"), "..", script));
+                statement.execute(sql.substring(sql.indexOf("CREATE TABLE IF NOT EXISTS messages ("), sql.indexOf("-- ============ 知识库")));
+                statement.execute("INSERT INTO sessions VALUES('first-session'),('second-session')");
+                statement.execute("INSERT INTO messages(session_id,role,content,trace_id,request_key) VALUES('first-session','user','original','original-trace','same-request')");
+                try (var rows = statement.executeQuery("INSERT INTO messages(session_id,role,content,trace_id,request_key) VALUES('second-session','user','changed','changed-trace','same-request') ON CONFLICT(request_key) WHERE role='user' AND request_key IS NOT NULL DO UPDATE SET request_key=EXCLUDED.request_key WHERE messages.session_id=EXCLUDED.session_id RETURNING id")) {
+                    assertFalse(rows.next(), script);
+                }
+                try (var rows = statement.executeQuery("SELECT COUNT(*),MIN(content),MIN(trace_id) FROM messages")) {
+                    assertTrue(rows.next()); assertEquals(1, rows.getInt(1), script);
+                    assertEquals("original", rows.getString(2)); assertEquals("original-trace", rows.getString(3));
+                }
+            } finally { execute("DROP SCHEMA IF EXISTS " + freshSchema + " CASCADE"); }
+        }
     }
 
     private MessageEntity legacyUser(String session, String trace) {
@@ -237,7 +398,7 @@ class ChatRequestIdentityPostgresIT {
 
     private static String migration() throws Exception {
         Path path = Path.of(System.getProperty("basedir"), "..", "data", "migrations", "009_user_request_identity.sql");
-        return Files.exists(path) ? Files.readString(path) : "SELECT 1";
+        return Files.readString(path);
     }
 
     @SuppressWarnings("unchecked")
@@ -286,11 +447,13 @@ class ChatRequestIdentityPostgresIT {
         return request;
     }
 
-    private void seedRun(String session, String requestId, String trace, String status) throws Exception {
+    private String seedRun(String session, String requestId, String trace, String status) throws Exception {
+        String runId = id();
         try (var connection = dataSource.getConnection(); var statement = connection.prepareStatement("INSERT INTO agent_runs VALUES(?,?,?,?,?,?,?)")) {
-            statement.setString(1, id()); statement.setString(2, requestId); statement.setString(3, session); statement.setString(4, "1");
+            statement.setString(1, runId); statement.setString(2, requestId); statement.setString(3, session); statement.setString(4, "1");
             statement.setString(5, status); statement.setString(6, trace); statement.setString(7, "original question"); statement.executeUpdate();
         }
+        return runId;
     }
 
     private void execute(String sql) throws Exception {

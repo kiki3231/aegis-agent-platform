@@ -14,6 +14,30 @@ public interface MessageRepository extends JpaRepository<MessageEntity, Long> {
     List<MessageEntity> findBySessionIdOrderByIdAsc(String sessionId);
 
     @Query(value = """
+            SELECT CAST(json_build_object('session_id', session_id, 'agent_id', agent_id,
+                       'trace_id', trace_id, 'user_message', user_message) AS text)
+            FROM agent_runs WHERE request_id = :requestId
+            """, nativeQuery = true)
+    Optional<String> findRunRequestIdentity(@Param("requestId") String requestId);
+
+    @Query(value = "SELECT EXISTS(SELECT 1 FROM agent_runs WHERE id = :runId)", nativeQuery = true)
+    boolean runIdExists(@Param("runId") String runId);
+
+    @Transactional
+    @Query(value = """
+            INSERT INTO messages(session_id, role, content, trace_id, request_key)
+            VALUES (:sessionId, 'user', :message, :traceId, :requestKey)
+            ON CONFLICT (request_key) WHERE role = 'user' AND request_key IS NOT NULL
+            DO UPDATE SET request_key = EXCLUDED.request_key
+            WHERE messages.session_id = EXCLUDED.session_id
+            RETURNING *
+            """, nativeQuery = true)
+    Optional<MessageEntity> reserveUserRequest(@Param("sessionId") String sessionId,
+                                              @Param("message") String message,
+                                              @Param("traceId") String traceId,
+                                              @Param("requestKey") String requestKey);
+
+    @Query(value = """
             SELECT CAST(json_build_object('run_id', r.id, 'trace_id', r.trace_id, 'final_answer', e.data->>'final_answer') AS text)
             FROM agent_runs r JOIN run_events e ON e.run_id = r.id
             WHERE r.request_id = :requestId AND r.session_id = :sessionId
