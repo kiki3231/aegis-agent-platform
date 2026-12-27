@@ -46,6 +46,21 @@ def write_json(path, value):
     temporary.replace(path)
 
 
+def binary_manifest(binaries, commit):
+    manifest_path = pathlib.Path(binaries) / "manifest.json"
+    if not manifest_path.is_file():
+        raise ValueError("Verified binary manifest is missing: " + str(manifest_path))
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+    if manifest.get("commit") != commit or not manifest.get("checks") or not all(check.get("passed") for check in manifest["checks"]):
+        raise ValueError("Binary manifest must contain passing checks for the recorded commit")
+    recorded = {item["name"]: item["sha256"].lower() for item in manifest.get("binaries", [])}
+    for name in ("engine", "ingest", "mcp-demo", "admin.jar"):
+        digest = hashlib.sha256((pathlib.Path(binaries) / name).read_bytes()).hexdigest()
+        if recorded.get(name) != digest:
+            raise ValueError("Verified binary hash differs from the build manifest: " + name)
+    return manifest
+
+
 def absolute_path(value):
     path = pathlib.Path(value)
     if not path.is_absolute():
@@ -185,6 +200,9 @@ def resolve_ports(state):
 
 def doctor(state, state_path):
     observations = {"at": now(), "id": state["id"], "commit": state["commit"], "containers": {}, "health": {}}
+    manifest = binary_manifest(state["binaries"], state["commit"])
+    observations["binary_manifest"] = manifest
+    expected_hashes = {item["name"]: item["sha256"].lower() for item in manifest["binaries"]}
     network = inspect_owned(state["network"], state["id"], kind="network")
     observations["network"] = {"id": network["Id"], "name": network["Name"]}
     for service, name in state["containers"].items():
@@ -194,6 +212,13 @@ def doctor(state, state_path):
             "image_id": details["Image"], "image": details["Config"]["Image"], "created": details["Created"]}
         if not status["Running"] or status.get("Health", {}).get("Status", "healthy") != "healthy":
             raise RuntimeError("Container is not healthy: " + name)
+        artifact = {"engine_a": "engine", "engine_b": "engine", "ingest": "ingest", "mcp": "mcp-demo", "admin": "admin.jar"}.get(service)
+        if artifact:
+            executable = "/app/admin.jar" if service == "admin" else "/proc/1/exe"
+            digest = run("docker", "exec", name, "sha256sum", executable, timeout=30).split()[0]
+            if digest != expected_hashes[artifact]:
+                raise ValueError("Running artifact differs from recorded build: " + service)
+            observations["containers"][service]["artifact_sha256"] = digest
     for service, path in (("admin", "/actuator/health"), ("engine_a", "/readyz"), ("engine_b", "/readyz"), ("ingest", "/healthz"), ("fixture", "/healthz")):
         with urllib.request.urlopen(state["urls"][service] + path, timeout=10) as response:
             body = response.read().decode("utf-8")
@@ -214,6 +239,10 @@ def doctor(state, state_path):
 def capture(state, state_path):
     directory = state_path.parent / ("capture-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f"))
     directory.mkdir()
+    write_json(directory / "state.json", state)
+    manifest_path = pathlib.Path(state["binaries"]) / "manifest.json"
+    if manifest_path.is_file():
+        (directory / "binary-manifest.json").write_bytes(manifest_path.read_bytes())
     errors, images = [], {}
     for service, name in state["containers"].items():
         try:
@@ -276,18 +305,8 @@ def launch(state_path, binaries):
     for name in ("engine", "ingest", "mcp-demo", "admin.jar"):
         if not (binaries / name).is_file():
             raise ValueError("Required verified binary is missing: " + str(binaries / name))
-    manifest_path = binaries / "manifest.json"
-    if not manifest_path.is_file():
-        raise ValueError("Verified binary manifest is missing: " + str(manifest_path))
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
     commit = run("git", "-C", str(repository), "rev-parse", "HEAD", timeout=30)
-    if manifest.get("commit") != commit or not manifest.get("checks") or not all(check.get("passed") for check in manifest["checks"]):
-        raise ValueError("Binary manifest must contain passing checks for the current commit")
-    recorded = {item["name"]: item["sha256"].lower() for item in manifest.get("binaries", [])}
-    for name in ("engine", "ingest", "mcp-demo", "admin.jar"):
-        digest = hashlib.sha256((binaries / name).read_bytes()).hexdigest()
-        if recorded.get(name) != digest:
-            raise ValueError("Verified binary hash differs from the build manifest: " + name)
+    binary_manifest(binaries, commit)
     for source in (repository / "deploy/init.sql", repository / "scripts/verification/provider_fixture.py"):
         if not source.is_file():
             raise ValueError("Required stack fixture is missing: " + str(source))
