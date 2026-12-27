@@ -47,7 +47,7 @@ up:
 down:
 	docker compose -f deploy/docker-compose.yml down
 
-.PHONY: test test-go test-java test-console test-integration verify
+.PHONY: test test-go test-java test-console test-integration verify security
 test: test-go test-java test-console
 
 test-go:
@@ -73,3 +73,8 @@ verify:
 	cd agent-ingest && test -z "$$(gofmt -l .)" && go vet ./... && go test -race -count=1 ./...
 	cd agent-admin && mvn --batch-mode --no-transfer-progress verify
 	docker compose -f deploy/docker-compose.yml config --quiet
+
+security:
+	cd agent-engine && go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+	cd agent-ingest && go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+	cd agent-console && npm audit --registry=https://registry.npmjs.org

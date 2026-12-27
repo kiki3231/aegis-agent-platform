@@ -2,6 +2,7 @@
 param(
     [switch]$Integration,
     [switch]$KafkaIntegration,
+    [switch]$Security,
     [switch]$CheckGeneratedAssets,
     [string]$EvidenceDirectory = "artifacts/verification/$(Get-Date -Format 'yyyyMMdd-HHmmss')"
 )
@@ -54,8 +55,14 @@ try {
         }
         Invoke-VerificationCheck "$module-vet" $module { & go vet ./... }
         Invoke-VerificationCheck "$module-race" $module { & go test -race -count=1 ./... }
+        if ($Security) {
+            Invoke-VerificationCheck "$module-vulnerabilities" $module { & go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./... }
+        }
     }
     Invoke-VerificationCheck 'console-install' 'agent-console' { & npm ci }
+    if ($Security) {
+        Invoke-VerificationCheck 'console-vulnerabilities' 'agent-console' { & npm audit --registry=https://registry.npmjs.org }
+    }
     Invoke-VerificationCheck 'console-test' 'agent-console' { & npm test }
     Invoke-VerificationCheck 'console-build' 'agent-console' { & npm run build }
     if ($CheckGeneratedAssets) {
@@ -86,7 +93,7 @@ try {
     Invoke-VerificationCheck 'diff-whitespace' '.' { & git diff --check }
 } finally {
     $sha = & git -C $repository rev-parse HEAD
-    [pscustomobject]@{ commit=$sha; integration=[bool]$Integration; kafkaIntegration=[bool]$KafkaIntegration; checks=$checks.ToArray() } |
+    [pscustomobject]@{ commit=$sha; integration=[bool]$Integration; kafkaIntegration=[bool]$KafkaIntegration; security=[bool]$Security; checks=$checks.ToArray() } |
         ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 (Join-Path $evidence 'verification.json')
     Write-Output "Verification evidence saved in $evidence"
 }

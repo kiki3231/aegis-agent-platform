@@ -37,7 +37,7 @@
 三个可独立部署的服务：
 
 - **agent-admin**（Java 17 / Spring Boot）— 对外 HTTP 入口。JWT + RBAC、Agent CRUD 与版本发布、SSE 网关、HITL 确认、知识库上传、Outbox→etcd 工具目录同步。
-- **agent-engine**（Go 1.25）— gRPC 执行引擎。自研 ReAct 步骤机、工具与 MCP 调用、RAG 混合检索、lease / checkpoint / 恢复、四级限流。
+- **agent-engine**（Go 1.26.12）— gRPC 执行引擎。自研 ReAct 步骤机、工具与 MCP 调用、RAG 混合检索、lease / checkpoint / 恢复、四级限流。
 - **agent-ingest**（Go）— Kafka 消费者。Markdown 文档切片 → Embedding → 写 pgvector，与对话链路解耦。
 
 ## 面向群体
@@ -162,7 +162,7 @@ Admin 与 Engine 共享 PostgreSQL。Engine 负责写入运行状态和事件，
 
 ## 环境要求
 
-- Go 1.25.x（以 `agent-engine/go.mod` 为准）
+- Go 1.26.12 或更新兼容的安全修复版本（以两个 Go 模块的 `go.mod` 为准）
 - JDK 17、Maven 3.9+
 - Docker Engine / Docker Desktop 25+、Compose v2
 - 可选：`make`（Git Bash / scoop）；修改 `proto/agent.proto` 时才需要 `protoc`

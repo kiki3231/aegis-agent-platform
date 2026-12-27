@@ -10,7 +10,7 @@ disable-model-invocation: true
 
 ## Launch
 
-需要 PowerShell 7、Python 3、Node 24、JDK 17、Maven、Go 1.25 或更新兼容版本，以及运行 Linux 容器的 Docker。先运行 `git status --short` 并记录 HEAD。验收过程不修改生产配置，也不读取本机 `.env` 或外部模型密钥。
+需要 PowerShell 7、Python 3、Node 24、JDK 17、Maven、Go 1.26.12 或更新兼容的安全修复版本，以及运行 Linux 容器的 Docker。先运行 `git status --short` 并记录 HEAD。验收过程不修改生产配置，也不读取本机 `.env` 或外部模型密钥。
 
 ```powershell
 $evidence = [System.IO.Path]::GetFullPath("artifacts/verification/$(Get-Date -Format 'yyyyMMdd-HHmmss')")
@@ -78,10 +78,13 @@ Get-ChildItem -LiteralPath $evidence
 ```powershell
 python -m unittest discover -s scripts/verification -p 'test_*.py' -v
 pwsh -NoProfile -File scripts/verify.ps1 -CheckGeneratedAssets
+pwsh -NoProfile -File scripts/verify.ps1 -Integration -KafkaIntegration -Security -CheckGeneratedAssets
 ```
 
 `scripts/verify.ps1 -Integration` 额外要求专用可丢弃 PostgreSQL 的 `INGEST_TEST_POSTGRES_DSN`、`RAG_TEST_POSTGRES_DSN`、`AEGIS_TEST_JDBC_URL`、`AEGIS_TEST_DB_USER` 和 `AEGIS_TEST_DB_PASSWORD`。禁止指向生产数据库。Windows Docker Desktop 运行 Testcontainers 时使用 `TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock`，保留 Ryuk 清理机制。
 
 `scripts/verify.ps1 -KafkaIntegration` 还会执行真实分区发现回归，要求 `KAFKA_TEST_BROKERS` 指向一次性 broker，且 advertised listener 对执行测试的主机可达。隔离栈 broker 仅发布容器内部地址，相关测试应在同一 Docker 网络运行。CI 的 Kafka Contracts 使用独立 broker 执行带 race 的同一测试。
+
+`-Security` 使用固定版本的 govulncheck 检查两个 Go 模块，并向官方 npm registry 查询锁定依赖的公告。它需要网络，工具或公告源不可用时应失败并保留日志，不得当成零漏洞。扫描使用实际构建工具链，更新 Go 版本后重新运行。默认 npm 镜像可能没有 audit API，因此此命令只对该次检查显式选择官方 registry，不修改全局配置。
 
 新增或改变用户流程后同步 feature map，并用 `/maintain-verification-skill` 维护覆盖范围。技能变更后重新执行 Launch、Doctor、映射流程、Capture、Cleanup，并确认清理后证据仍存在。

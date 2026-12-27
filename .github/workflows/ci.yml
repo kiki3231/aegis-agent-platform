@@ -85,6 +85,29 @@ jobs:
       - name: Test
         run: go test -race -coverprofile=coverage.out ./...
 
+  dependency-audit:
+    name: Dependency Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: agent-engine/go.mod
+          cache-dependency-path: |
+            agent-engine/go.sum
+            agent-ingest/go.sum
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: agent-console/package-lock.json
+      - name: Check published vulnerability databases
+        run: make security
+
   java-admin:
     name: Java Admin
     runs-on: ubuntu-latest
