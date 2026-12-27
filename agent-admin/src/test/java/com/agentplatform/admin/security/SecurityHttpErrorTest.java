@@ -1,5 +1,7 @@
 package com.agentplatform.admin.security;
 
+import com.agentplatform.admin.dto.WorkerRefRequest;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -12,10 +14,10 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
-import org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration;
-import org.springframework.boot.autoconfigure.orm.jpa.HibernateJpaAutoConfiguration;
-import org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration;
-import org.springframework.boot.autoconfigure.data.redis.RedisRepositoriesAutoConfiguration;
+import org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration;
+import org.springframework.boot.hibernate.autoconfigure.HibernateJpaAutoConfiguration;
+import org.springframework.boot.data.redis.autoconfigure.DataRedisAutoConfiguration;
+import org.springframework.boot.data.redis.autoconfigure.DataRedisRepositoriesAutoConfiguration;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Configuration;
@@ -23,11 +25,13 @@ import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.context.request.async.DeferredResult;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 @SpringBootTest(classes = SecurityHttpErrorTest.Application.class,
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
@@ -35,7 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class SecurityHttpErrorTest {
     @Configuration(proxyBeanMethods = false)
     @EnableAutoConfiguration(exclude = {DataSourceAutoConfiguration.class, HibernateJpaAutoConfiguration.class,
-            RedisAutoConfiguration.class, RedisRepositoriesAutoConfiguration.class})
+            DataRedisAutoConfiguration.class, DataRedisRepositoriesAutoConfiguration.class})
     @Import({SecurityConfig.class, JwtAuthenticationFilter.class, JwtService.class, ErrorEndpoints.class})
     static class Application {}
 
@@ -46,6 +50,9 @@ class SecurityHttpErrorTest {
 
         @PostMapping("/api/v1/agents")
         String create() { return "created"; }
+
+        @PostMapping("/api/v1/agents/json-contract")
+        WorkerRefRequest jsonContract(@RequestBody WorkerRefRequest worker) { return worker; }
 
         @GetMapping("/api/v1/agents/async")
         DeferredResult<String> async() {
@@ -102,5 +109,28 @@ class SecurityHttpErrorTest {
         assertEquals(200, response.statusCode(), response.body());
         assertEquals("async-result", response.body());
         assertEquals(401, request("GET", "/api/v1/agents/async", null).statusCode());
+    }
+
+    @Test
+    void existingWorkerJsonKeepsSnakeCaseUnicodeAndUnknownFieldCompatibility() throws Exception {
+        String body = """
+                {"agent_id":"42","agent_version":3,"name":"工具", "ignored":true,
+                 "definition":{"system_prompt":"保持原文","max_iterations":9,"tool_ids":[1,2]}}
+                """;
+        HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/v1/agents/json-contract"))
+                .timeout(Duration.ofSeconds(10)).header("Content-Type", "application/json")
+                .header("Authorization", "Bearer " + jwt.issueToken("verification", List.of(PlatformRole.ADMIN)))
+                .POST(HttpRequest.BodyPublishers.ofString(body)).build();
+        HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, response.statusCode(), response.body());
+        var json = new ObjectMapper().readTree(response.body());
+        assertEquals("42", json.path("agent_id").asText());
+        assertEquals(3, json.path("agent_version").asInt());
+        assertEquals("工具", json.path("name").asText());
+        assertEquals("保持原文", json.path("definition").path("system_prompt").asText());
+        assertEquals(9, json.path("definition").path("max_iterations").asInt());
+        assertEquals(2, json.path("definition").path("tool_ids").size());
+        assertFalse(json.has("agentId"));
+        assertFalse(json.has("ignored"));
     }
 }

@@ -1,0 +1,23 @@
+[
+  {
+    "package": "io.jsonwebtoken:jjwt-impl",
+    "version": "0.12.6",
+    "advisory": "GHSA-j78m-9g88-c867",
+    "aliases": [
+      "CVE-2026-142242"
+    ],
+    "reason": "The advisory requires JWE decryption followed by decompression. JwtService configures only verifyWith and parseSignedClaims, has no decryptWith or decryption key locator, and the encryptedClaimsAreRejectedWithoutAnyDecryptionKey behavior test verifies rejection before a decryption key is available. No fixed JJWT release is published in the advisory. Reassess before enabling JWE or changing the bound source.",
+    "sources": [
+      "https://osv.dev/vulnerability/GHSA-j78m-9g88-c867",
+      "https://nvd.nist.gov/vuln/detail/CVE-2026-142242",
+      "https://github.com/jwtk/jjwt/blob/0.12.6/README.adoc#reading-a-jwe"
+    ],
+    "source_path": "src/main/java/com/agentplatform/admin/security/JwtService.java",
+    "source_sha256": "ce2bce7aebacacdc6601f31c1afc118af6e7db4625b3e5997ea3ce4ee6808a00",
+    "parser_owners": [
+      "src/main/java/com/agentplatform/admin/security/JwtService.java"
+    ],
+    "reviewed_at": "2026-12-27",
+    "review_after": "2027-01-27"
+  }
+]
