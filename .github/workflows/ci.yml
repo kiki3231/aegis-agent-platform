@@ -286,21 +286,21 @@ jobs:
           GRPC_JAVA_VERSION: "1.64.1"
         run: |
           set -euo pipefail
-          curl -sSL -o /tmp/protoc.zip \
+          curl --fail --show-error --silent --location --retry 3 --retry-all-errors \
+            --connect-timeout 10 --max-time 120 --retry-max-time 180 -o /tmp/protoc.zip \
             "https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-linux-x86_64.zip"
           sudo unzip -o /tmp/protoc.zip -d /usr/local
           go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.11
           go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
           mkdir -p "$HOME/.local/bin"
-          curl -sSL -o "$HOME/.local/bin/protoc-gen-grpc-java" \
-            "https://repo1.maven.org/maven2/io/grpc/protoc-gen-grpc-java/${GRPC_JAVA_VERSION}/protoc-gen-grpc-java-${GRPC_JAVA_VERSION}-linux-x86_64.exe"
+          curl --fail --show-error --silent --location --retry 3 --retry-all-errors \
+            --connect-timeout 10 --max-time 120 --retry-max-time 180 -o "$HOME/.local/bin/protoc-gen-grpc-java" \
+            "https://repo.maven.apache.org/maven2/io/grpc/protoc-gen-grpc-java/${GRPC_JAVA_VERSION}/protoc-gen-grpc-java-${GRPC_JAVA_VERSION}-linux-x86_64.exe"
           chmod +x "$HOME/.local/bin/protoc-gen-grpc-java"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "protoc $(protoc --version)"
 
       - name: Regenerate and diff
-        env:
-          PROTOC_GEN_GRPC_JAVA: ${{ env.HOME }}/.local/bin/protoc-gen-grpc-java
         run: |
           set -euo pipefail
           export PROTOC_GEN_GRPC_JAVA="${HOME}/.local/bin/protoc-gen-grpc-java"
