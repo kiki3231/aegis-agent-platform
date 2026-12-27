@@ -152,7 +152,8 @@ def compose_document(state, repository, binaries):
     database = {"POSTGRES_DSN": "host=postgres port=5432 sslmode=disable", "PGUSER": "verify", "PGPASSWORD": "local-verification-only", "PGDATABASE": "aegis_verify"}
     dependencies = {name: {"condition": "service_healthy"} for name in ("postgres", "redis", "etcd", "fixture")}
     for service in ("engine-a", "engine-b"):
-        services[service].update({"command": ["/app/engine"], "volumes": [bind(binaries / "engine", "/app/engine")],
+        services[service].update({"command": ["/app/engine"],
+            "volumes": [bind(binaries / "engine", "/app/engine"), bind(binaries / "mcp-demo", "/app/mcp-demo")],
             "read_only": True, "tmpfs": ["/tmp:rw,size=64m"], "depends_on": dependencies,
             "environment": dict(database, **{"GRPC_ADDR": ":50051", "METRICS_ADDR": ":9091", "REDIS_ADDR": "redis:6379", "ETCD_ADDR": "etcd:2379",
                 "ENGINE_OWNER_ID": service, "LLM_BASE_URL": "http://fixture:8080/v1", "LLM_API_KEY": "verification-local-key",
@@ -223,6 +224,13 @@ def doctor(state, state_path):
             if digest != expected_hashes[artifact]:
                 raise ValueError("Running artifact differs from recorded build: " + service)
             observations["containers"][service]["artifact_sha256"] = digest
+        if service in ("engine_a", "engine_b") and state.get("mcp_stdio_command"):
+            if state["mcp_stdio_command"] != "/app/mcp-demo":
+                raise ValueError("Unexpected verification stdio command")
+            digest = run("docker", "exec", name, "sha256sum", "/app/mcp-demo", timeout=30).split()[0]
+            if digest != expected_hashes["mcp-demo"]:
+                raise ValueError("Engine stdio artifact differs from recorded build: " + service)
+            observations["containers"][service]["mcp_stdio_sha256"] = digest
     for service, path in (("admin", "/actuator/health"), ("engine_a", "/readyz"), ("engine_b", "/readyz"), ("ingest", "/healthz"), ("fixture", "/healthz")):
         with urllib.request.urlopen(state["urls"][service] + path, timeout=10) as response:
             body = response.read().decode("utf-8")
@@ -320,7 +328,8 @@ def launch(state_path, binaries):
     state = {"id": identifier, "commit": commit,
         "created_at": now(), "containers": {service: prefix + "-" + service.replace("_", "-") for service in SERVICES},
         "urls": {}, "ports": {}, "compose_file": str(state_path.parent / "compose.json"), "phase": "launching",
-        "network": prefix + "-net", "project": prefix, "binaries": str(binaries), "repository": str(repository)}
+        "network": prefix + "-net", "project": prefix, "binaries": str(binaries), "repository": str(repository),
+        "mcp_stdio_command": "/app/mcp-demo"}
     write_json(state_path, state)
     write_json(pathlib.Path(state["compose_file"]), compose_document(state, repository, binaries))
     try:
