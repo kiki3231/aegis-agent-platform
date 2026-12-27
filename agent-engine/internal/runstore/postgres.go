@@ -97,19 +97,63 @@ FROM agent_runs WHERE id=$1`
 	return r, err
 }
 
+func (s *PostgresStore) ClaimOwnership(ctx context.Context, owner Ownership) (*Run, error) {
+	if owner.RunID == "" || owner.Token <= 0 {
+		return nil, fmt.Errorf("ownership requires a run id and positive token")
+	}
+	r, err := scanRun(s.pool.QueryRow(ctx, `
+UPDATE agent_runs SET fencing_token=$2, updated_at=now()
+WHERE id=$1 AND fencing_token<$2 AND status NOT IN ('SUCCEEDED','FAILED','CANCELLED')
+RETURNING id, request_id, session_id, agent_id, agent_version, status,
+ definition_snapshot, definition_hash, user_message, trace_id,
+ last_event_seq, fencing_token, error_code, error_message, created_at, updated_at`, owner.RunID, owner.Token))
+	if err == nil {
+		return r, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	r, err = s.GetByID(ctx, owner.RunID)
+	if err != nil {
+		return nil, err
+	}
+	if runstatus.Terminal(r.Status) {
+		return r, ErrTerminal
+	}
+	return nil, ErrFenced
+}
+
 func (s *PostgresStore) UpdateStatus(ctx context.Context, runID string, from, to runstatus.Status, errCode, errMsg string) error {
+	return s.updateStatus(ctx, Ownership{RunID: runID}, from, to, errCode, errMsg)
+}
+
+func (s *PostgresStore) UpdateStatusOwned(ctx context.Context, owner Ownership, from, to runstatus.Status, errCode, errMsg string) error {
+	if owner.Token <= 0 {
+		return fmt.Errorf("owned status requires a positive token")
+	}
+	return s.updateStatus(ctx, owner, from, to, errCode, errMsg)
+}
+
+func (s *PostgresStore) updateStatus(ctx context.Context, owner Ownership, from, to runstatus.Status, errCode, errMsg string) error {
 	if err := runstatus.Transition(from, to); err != nil {
 		return err
 	}
 	tag, err := s.pool.Exec(ctx, `
 UPDATE agent_runs
 SET status=$1, error_code=$2, error_message=$3, updated_at=now()
-WHERE id=$4 AND status=$5`, string(to), errCode, errMsg, runID, string(from))
+WHERE id=$4 AND status=$5 AND fencing_token=$6`, string(to), errCode, errMsg, owner.RunID, string(from), owner.Token)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("status update affected 0 rows (run=%s from=%s)", runID, from)
+		r, err := s.GetByID(ctx, owner.RunID)
+		if err != nil {
+			return err
+		}
+		if r.FencingToken != owner.Token {
+			return ErrFenced
+		}
+		return fmt.Errorf("status mismatch: have %s want %s", r.Status, from)
 	}
 	return nil
 }
@@ -147,7 +191,7 @@ func (s *PostgresStore) AppendEventsBatch(ctx context.Context, events []Event) e
 	tag, err := s.pool.Exec(ctx, `
 WITH owner AS MATERIALIZED (
   SELECT id, last_event_seq FROM agent_runs
-  WHERE id=$1 AND ($7 <= 0 OR fencing_token <= $7)
+  WHERE id=$1 AND fencing_token=$7
   FOR UPDATE
 ), inserted AS (
   INSERT INTO run_events (run_id, event_seq, event_type, data, agent_name, run_status)
@@ -172,7 +216,6 @@ SET last_event_seq = GREATEST(run.last_event_seq, COALESCE(projected.max_seq, 0)
         THEN COALESCE(projected.next_status, run.status)
       ELSE run.status
     END,
-    fencing_token = GREATEST(run.fencing_token, $7),
     updated_at = now()
 FROM owner, projected WHERE run.id = owner.id`,
 		runID, seqs, types, datas, agents, statuses, token)
@@ -216,17 +259,32 @@ FROM run_events WHERE run_id=$1 AND event_seq>$2 ORDER BY event_seq ASC`, runID,
 }
 
 func (s *PostgresStore) SaveCheckpoint(ctx context.Context, runID, kind string, payload []byte) (Checkpoint, error) {
+	return s.saveCheckpoint(ctx, Ownership{RunID: runID}, kind, payload)
+}
+
+func (s *PostgresStore) SaveCheckpointOwned(ctx context.Context, owner Ownership, kind string, payload []byte) (Checkpoint, error) {
+	if owner.Token <= 0 {
+		return Checkpoint{}, fmt.Errorf("owned checkpoint requires a positive token")
+	}
+	return s.saveCheckpoint(ctx, owner, kind, payload)
+}
+
+func (s *PostgresStore) saveCheckpoint(ctx context.Context, owner Ownership, kind string, payload []byte) (Checkpoint, error) {
+	runID := owner.RunID
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Checkpoint{}, err
 	}
 	defer tx.Rollback(ctx)
-	var existingRun string
-	if err := tx.QueryRow(ctx, `SELECT id FROM agent_runs WHERE id=$1 FOR UPDATE`, runID).Scan(&existingRun); err != nil {
+	var token int64
+	if err := tx.QueryRow(ctx, `SELECT fencing_token FROM agent_runs WHERE id=$1 FOR UPDATE`, runID).Scan(&token); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Checkpoint{}, ErrNotFound
 		}
 		return Checkpoint{}, err
+	}
+	if token != owner.Token {
+		return Checkpoint{}, ErrFenced
 	}
 
 	var next int64

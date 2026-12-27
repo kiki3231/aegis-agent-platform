@@ -81,15 +81,50 @@ func (s *MemoryStore) GetByID(_ context.Context, runID string) (*Run, error) {
 	return cloneRun(r), nil
 }
 
-func (s *MemoryStore) UpdateStatus(_ context.Context, runID string, from, to runstatus.Status, errCode, errMsg string) error {
+func (s *MemoryStore) ClaimOwnership(_ context.Context, owner Ownership) (*Run, error) {
+	if owner.RunID == "" || owner.Token <= 0 {
+		return nil, fmt.Errorf("ownership requires a run id and positive token")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.byID[owner.RunID]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	if runstatus.Terminal(r.Status) {
+		return cloneRun(r), ErrTerminal
+	}
+	if owner.Token <= r.FencingToken {
+		return nil, ErrFenced
+	}
+	r.FencingToken = owner.Token
+	r.UpdatedAt = time.Now().UTC()
+	return cloneRun(r), nil
+}
+
+func (s *MemoryStore) UpdateStatus(ctx context.Context, runID string, from, to runstatus.Status, errCode, errMsg string) error {
+	return s.updateStatus(ctx, Ownership{RunID: runID}, from, to, errCode, errMsg)
+}
+
+func (s *MemoryStore) UpdateStatusOwned(ctx context.Context, owner Ownership, from, to runstatus.Status, errCode, errMsg string) error {
+	if owner.Token <= 0 {
+		return fmt.Errorf("owned status requires a positive token")
+	}
+	return s.updateStatus(ctx, owner, from, to, errCode, errMsg)
+}
+
+func (s *MemoryStore) updateStatus(_ context.Context, owner Ownership, from, to runstatus.Status, errCode, errMsg string) error {
 	if err := runstatus.Transition(from, to); err != nil {
 		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	r, ok := s.byID[runID]
+	r, ok := s.byID[owner.RunID]
 	if !ok {
 		return ErrNotFound
+	}
+	if r.FencingToken != owner.Token {
+		return ErrFenced
 	}
 	if r.Status != from {
 		return fmt.Errorf("status mismatch: have %s want %s", r.Status, from)
@@ -119,19 +154,8 @@ func (s *MemoryStore) AppendEventsBatch(_ context.Context, events []Event) error
 	if !ok {
 		return ErrNotFound
 	}
-	var maxToken int64
-	for _, e := range events {
-		if e.FencingToken > maxToken {
-			maxToken = e.FencingToken
-		}
-	}
-	if maxToken > 0 {
-		if maxToken < r.FencingToken {
-			return ErrFenced
-		}
-		if maxToken > r.FencingToken {
-			r.FencingToken = maxToken
-		}
+	if events[0].FencingToken != r.FencingToken {
+		return ErrFenced
 	}
 	list := s.events[runID]
 	existingSeqs := make(map[int64]struct{}, len(list))
@@ -175,11 +199,27 @@ func (s *MemoryStore) ListEventsAfter(_ context.Context, runID string, afterSeq 
 	return out, nil
 }
 
-func (s *MemoryStore) SaveCheckpoint(_ context.Context, runID, kind string, payload []byte) (Checkpoint, error) {
+func (s *MemoryStore) SaveCheckpoint(ctx context.Context, runID, kind string, payload []byte) (Checkpoint, error) {
+	return s.saveCheckpoint(ctx, Ownership{RunID: runID}, kind, payload)
+}
+
+func (s *MemoryStore) SaveCheckpointOwned(ctx context.Context, owner Ownership, kind string, payload []byte) (Checkpoint, error) {
+	if owner.Token <= 0 {
+		return Checkpoint{}, fmt.Errorf("owned checkpoint requires a positive token")
+	}
+	return s.saveCheckpoint(ctx, owner, kind, payload)
+}
+
+func (s *MemoryStore) saveCheckpoint(_ context.Context, owner Ownership, kind string, payload []byte) (Checkpoint, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.byID[runID]; !ok {
+	runID := owner.RunID
+	run, ok := s.byID[runID]
+	if !ok {
 		return Checkpoint{}, ErrNotFound
+	}
+	if run.FencingToken != owner.Token {
+		return Checkpoint{}, ErrFenced
 	}
 	list := s.checkpoints[runID]
 	var next int64 = 1
@@ -194,6 +234,7 @@ func (s *MemoryStore) SaveCheckpoint(_ context.Context, runID, kind string, payl
 		CreatedAt:     time.Now().UTC(),
 	}
 	s.checkpoints[runID] = append(list, cp)
+	cp.Payload = append([]byte(nil), cp.Payload...)
 	return cp, nil
 }
 
