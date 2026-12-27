@@ -21,7 +21,8 @@ class ChatCommandServiceWorkersTest {
                 mock(AgentService.class),
                 null,
                 new ObjectMapper(),
-                120
+                120,
+                mock(java.util.concurrent.ScheduledExecutorService.class)
         );
     }
 

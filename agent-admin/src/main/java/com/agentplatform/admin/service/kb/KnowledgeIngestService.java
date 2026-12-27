@@ -112,7 +112,7 @@ public class KnowledgeIngestService {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "序列化入库消息失败", e);
         }
         try {
-            publisher.publish(messageId, payload);
+            publisher.publish(kb.getId() + ":" + externalId, payload);
         } catch (Exception e) {
             log.warn("doc_ingest_publish_failed doc_id={} err={}", doc.getId(), e.toString());
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,

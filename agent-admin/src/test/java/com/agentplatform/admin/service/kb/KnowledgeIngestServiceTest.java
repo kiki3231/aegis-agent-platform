@@ -65,7 +65,7 @@ class KnowledgeIngestServiceTest {
         assertNotNull(out.get("message_id"));
 
         ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
-        verify(publisher).publish(any(), payload.capture());
+        verify(publisher).publish(eq("7:doc-a"), payload.capture());
         assertTrue(payload.getValue().contains("\"kb_id\":7"));
         assertTrue(payload.getValue().contains("fail-closed"));
         assertTrue(payload.getValue().contains("\"content_type\":\"markdown\""));
