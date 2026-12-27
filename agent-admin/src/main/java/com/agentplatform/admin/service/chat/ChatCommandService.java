@@ -152,6 +152,30 @@ public class ChatCommandService {
         saveMessage(sessionId, "assistant", answer, null, null, traceId);
     }
 
+    public boolean saveCompletedAssistant(PreparedChat prepared, String answer) {
+        String requestId = prepared.request().getRequestId();
+        if (requestId.isBlank()) {
+            throw new IllegalArgumentException("request_id is required for completion persistence");
+        }
+        String completionKey = "request:" + requestId;
+        var stored = messageRepo.findCompletedAnswer(prepared.sessionId(), prepared.request().getAgentId(), requestId);
+        if (stored.isPresent()) {
+            try {
+                JsonNode completion = mapper.readTree(stored.get());
+                String runId = completion.path("run_id").asText();
+                if (runId.isBlank()) throw new IllegalStateException("completed run has no id");
+                completionKey = "run:" + runId;
+                answer = completion.path("final_answer").asText("");
+            } catch (java.io.IOException e) {
+                throw new IllegalStateException("invalid persisted completion", e);
+            }
+        }
+        if (answer != null && !answer.isBlank()) {
+            messageRepo.insertAssistantIfAbsent(prepared.sessionId(), answer, prepared.traceId(), completionKey);
+        }
+        return stored.isPresent();
+    }
+
     /**
      * 将 ReAct 中间事件落 messages 表，供后续轮次 {@link #buildHistory} 回放。
      * 续传路径不应调用（事件会重放，避免重复行）。

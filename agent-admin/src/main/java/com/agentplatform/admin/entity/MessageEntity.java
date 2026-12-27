@@ -37,6 +37,9 @@ public class MessageEntity {
     @Column(name = "trace_id", length = 64)
     private String traceId;
 
+    @Column(name = "completion_key", length = 192)
+    private String completionKey;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt = Instant.now();
 
@@ -56,6 +59,8 @@ public class MessageEntity {
     public void setTokenUsage(String tokenUsage) { this.tokenUsage = tokenUsage; }
     public String getTraceId() { return traceId; }
     public void setTraceId(String traceId) { this.traceId = traceId; }
+    public String getCompletionKey() { return completionKey; }
+    public void setCompletionKey(String completionKey) { this.completionKey = completionKey; }
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }
 }

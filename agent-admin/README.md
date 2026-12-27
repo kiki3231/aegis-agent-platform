@@ -21,3 +21,15 @@
 `SessionControlAuthorizationTest` 使用 JWT 过滤器区分会话所有者、其他开发者和管理员，断言拒绝时没有 gRPC 调用。`ChatSessionAuthorizationTest` 在 HTTP 线程清理安全上下文后运行准备任务，验证身份与管理员权限能够跨异步边界保留。
 
 `AgentServicePostgresIT` 需要显式指定一次性 PostgreSQL 地址，通过 `postgres-it` profile 运行。测试创建唯一 schema，使用真实 JPA 事务并发创建版本和发布，结束时删除自身 schema。
+
+## 恢复回答与历史记录
+
+普通完成、首次恢复和重复恢复统一通过数据库幂等写入最终回答。共享 PostgreSQL 中已成功的运行按 `request_id`、已授权的 `session_id` 和 `agent_id` 查询同一运行的顶层 `done` 事件，使用其权威 `run_id` 生成完成键。即使续传位置等于或超过最后一个事件，完成回调仍可以补齐历史记录。传输故障后也会尝试读取已经提交的成功终态，不会把失败或运行中的记录当作成功回答。
+
+`messages.completion_key` 是可空的内部字段。相同会话与完成键由数据库唯一索引保护，写入采用 `INSERT ... ON CONFLICT DO NOTHING`。不同请求得到相同文本时会保留各自的回答。在不持久化运行记录的开发模式中，已收到的答案使用请求标识作为完成键。
+
+已有数据库升级需要先排空旧 Admin 实例，再执行 `data/migrations/007_message_completions.sql`，随后启动新实例。三份初始化脚本已同步新字段与索引。迁移可以重复执行，并按无歧义的会话与原始 trace 关联回填一条已有最终回答，保留历史行及已有重复数据。旧恢复路径生成的随机 trace 无法可靠关联原运行，这类历史行保持空完成键。旧 Admin 实例继续写入空完成键时无法获得新索引的去重保护，因此本次升级不支持以混跑旧实例的方式获得完整幂等保证。
+
+`ChatTranscriptPostgresIT` 在独立 schema 中验证首次恢复、重复请求、六路并发恢复、相同文本的不同请求、续传位置等于或超过 DONE、DONE 后断连、传输错误补齐、成功状态与身份约束，以及旧表迁移重复执行。
+
+当共享数据库证明运行已经成功完成，且最终回答已写入或已有记录时，Admin 可以发送无 `id` 的 `stream_complete` SSE 传输控制事件。控制台内部消费该事件，保留业务事件序号与 Engine 严格大于续传位置的规则。没有完成证据的空流仍会报中断，不会用这个标记掩盖非终态断流。
