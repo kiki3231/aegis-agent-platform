@@ -204,6 +204,15 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 		snapshotDefinition = proto.Clone(snapshotDefinition).(*agentpb.AgentDefinition)
 		snapshotDefinition.Model = def.Model
 	}
+	for i, worker := range snapshotDefinition.GetWorkers() {
+		if worker.GetDefinition() == nil || worker.GetDefinition().Model != "" {
+			continue
+		}
+		if snapshotDefinition == req.GetDefinition() {
+			snapshotDefinition = proto.Clone(snapshotDefinition).(*agentpb.AgentDefinition)
+		}
+		snapshotDefinition.Workers[i].Definition.Model = s.runner.ResolveModel("")
+	}
 	snap, _ := protojson.Marshal(snapshotDefinition)
 	hash := runstore.HashDefinition(snap)
 	initialMessages := make([]llm.Message, 0, len(req.GetHistory())+2)
