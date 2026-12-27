@@ -27,9 +27,16 @@ type Config struct {
 
 // Runner 使用 kafka-go Reader 消费 doc.ingest（at-least-once：先处理再 CommitMessages）。
 type Runner struct {
-	Reader  *kafka.Reader
+	Reader  MessageReader
 	Handler Handler
 	Log     *slog.Logger
+}
+
+// MessageReader 保留消费循环所需的读取、提交与关闭操作。
+type MessageReader interface {
+	FetchMessage(context.Context) (kafka.Message, error)
+	CommitMessages(context.Context, ...kafka.Message) error
+	Close() error
 }
 
 func NewRunner(cfg Config, handler Handler, log *slog.Logger) *Runner {
