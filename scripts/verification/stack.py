@@ -8,6 +8,7 @@ import pathlib
 import socket
 import subprocess
 import sys
+import time
 import urllib.request
 import uuid
 
@@ -17,8 +18,8 @@ SERVICES = ("postgres", "redis", "etcd", "kafka", "fixture", "engine_a", "engine
 IMAGES = {
     "postgres": "pgvector/pgvector:0.8.1-pg16", "redis": "redis:7.4.6-alpine",
     "etcd": "gcr.io/etcd-development/etcd:v3.5.32", "kafka": "apache/kafka:3.7.2",
-    "fixture": "python:3.13-alpine", "engine_a": "alpine:3.20", "engine_b": "alpine:3.20",
-    "admin": "eclipse-temurin:17-jre-alpine", "ingest": "alpine:3.20", "mcp": "alpine:3.20",
+    "fixture": "python:3.13-alpine", "engine_a": "alpine:3.24", "engine_b": "alpine:3.24",
+    "admin": "eclipse-temurin:17-jre-alpine", "ingest": "alpine:3.24", "mcp": "alpine:3.24",
 }
 TARGETS = {"postgres": 5432, "redis": 6379, "etcd": 2379, "kafka": 9092,
            "fixture": 8080, "engine_a": 9091, "engine_b": 9091, "admin": 8080, "ingest": 9093, "mcp": 18080}
@@ -44,6 +45,57 @@ def write_json(path, value):
     temporary = path.with_name(path.name + ".tmp")
     temporary.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     temporary.replace(path)
+
+
+def prepare_images(directory, images=None):
+    """Resolve cached images and pull missing tags before creating resources."""
+    directory = pathlib.Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    evidence = directory / "images-preparation.json"
+    references = list(dict.fromkeys(IMAGES.values() if images is None else images))
+    report = {"started_at": now(), "complete": False, "timeout_seconds": 600,
+              "requested": references, "commands": [], "images": []}
+    deadline = time.monotonic() + report["timeout_seconds"]
+    write_json(evidence, report)
+
+    def execute(*arguments, timeout):
+        command = {"arguments": list(arguments), "started_at": now(), "passed": False}
+        report["commands"].append(command)
+        try:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError("Image preparation exceeded its 600s deadline")
+            command["timeout_seconds"] = min(timeout, remaining)
+            output = run(*arguments, timeout=command["timeout_seconds"])
+            command.update({"passed": True, "output": output})
+            return output
+        except Exception as error:
+            command["error"] = str(error)
+            raise
+        finally:
+            command["finished_at"] = now()
+            write_json(evidence, report)
+
+    try:
+        for reference in references:
+            cached = execute("docker", "image", "ls", "--quiet", "--filter", "reference=" + reference, timeout=30)
+            if not cached:
+                execute("docker", "image", "pull", reference, timeout=120)
+            details = json.loads(execute("docker", "image", "inspect", reference, timeout=30))
+            if not isinstance(details, list) or len(details) != 1 or not isinstance(details[0], dict) or not details[0].get("Id"):
+                raise ValueError("Image inspection returned no unambiguous identity: " + reference)
+            details = details[0]
+            report["images"].append({"reference": reference, "cached": bool(cached), "image_id": details["Id"],
+                "repo_digests": details.get("RepoDigests") or [], "repo_tags": details.get("RepoTags") or []})
+            write_json(evidence, report)
+        report["complete"] = True
+        return report
+    except Exception as error:
+        report["error"] = str(error)
+        raise
+    finally:
+        report["finished_at"] = now()
+        write_json(evidence, report)
 
 
 def binary_manifest(binaries, commit):
@@ -323,6 +375,9 @@ def launch(state_path, binaries):
         if not source.is_file():
             raise ValueError("Required stack fixture is missing: " + str(source))
     state_path.parent.mkdir(parents=True, exist_ok=True)
+    # This stage owns no containers or networks. Propagate failures directly,
+    # preserving preparation evidence without pretending cleanup was needed.
+    prepare_images(state_path.parent)
     identifier = str(uuid.uuid4())
     prefix = "aegis-e2e-" + identifier[:12]
     state = {"id": identifier, "commit": commit,
