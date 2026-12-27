@@ -198,8 +198,16 @@ func (e *Executor) ExecuteCall(ctx context.Context, meta CallMeta, t *Tool, argu
 		if to == "" {
 			to = toolinv.ClassifyOutcome(err, sideEffect)
 		}
-		if cerr := e.tracker.Complete(ctx, inv, to, out, err); cerr != nil {
+		completeCtx, completeCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		cerr := e.tracker.Complete(completeCtx, inv, to, out, err)
+		completeCancel()
+		if cerr != nil {
 			slog.Warn("toolinv_complete", "err", cerr, "invocation", inv.ID)
+			err = errors.Join(err, fmt.Errorf("工具调用审计落库失败: %w", cerr))
+			finalStatus = toolinv.Failed
+			if sideEffect {
+				finalStatus = toolinv.Unknown
+			}
 		}
 	}
 
