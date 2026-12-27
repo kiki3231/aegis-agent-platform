@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -166,14 +168,19 @@ func main() {
 		defer pg.Close()
 	}
 
-	var ragEmbed rag.Embedder
-	if cfg.EmbedAPIKey != "" && cfg.EmbedBaseURL != "" {
-		ragEmbed = rag.NewOpenAIEmbedder(cfg.EmbedBaseURL, cfg.EmbedAPIKey, cfg.EmbedModel, cfg.EmbedDims)
-		slog.Info("rag_embedder", "mode", "openai", "model", cfg.EmbedModel, "dims", cfg.EmbedDims)
-	} else {
-		ragEmbed = rag.NewMockEmbedder(cfg.EmbedDims)
-		slog.Warn("rag_embedder", "mode", "mock", "dims", cfg.EmbedDims,
-			"hint", "未配置 EMBED_API_KEY/EMBED_BASE_URL，查询向量为 Mock（仅联调）")
+	ragEmbed, err := newRAGEmbedder(cfg)
+	if err != nil {
+		slog.Error("rag_embedder_init", "err", err)
+		os.Exit(1)
+	}
+	if postgresRAG, ok := ragStore.(*rag.PostgresStore); ok {
+		validateCtx, validateCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err := postgresRAG.ValidateEmbeddingDimensions(validateCtx, ragEmbed.Dims())
+		validateCancel()
+		if err != nil {
+			slog.Error("rag_embedding_dimensions", "err", err)
+			os.Exit(1)
+		}
 	}
 	builtinHandlers["rag_search"] = builtin.NewRAGSearch(&rag.Service{Store: ragStore, Embedder: ragEmbed})
 	if err := registry.RegisterBuiltins(builtinHandlers, tool.BuiltinDefinitions()); err != nil {
@@ -289,5 +296,30 @@ func main() {
 	if err := grpcServer.Serve(lis); err != nil {
 		slog.Error("serve", "err", err)
 		os.Exit(1)
+	}
+}
+
+func newRAGEmbedder(cfg *config.Config) (rag.Embedder, error) {
+	mode := strings.ToLower(strings.TrimSpace(cfg.EmbedMode))
+	if mode == "" || mode == "auto" {
+		if cfg.EmbedAPIKey != "" && cfg.EmbedBaseURL != "" {
+			mode = "openai"
+		} else {
+			mode = "mock"
+		}
+	}
+	switch mode {
+	case "openai":
+		if cfg.EmbedAPIKey == "" || cfg.EmbedBaseURL == "" {
+			return nil, fmt.Errorf("EMBED_MODE=openai 需要 EMBED_BASE_URL 与 EMBED_API_KEY")
+		}
+		slog.Info("rag_embedder", "mode", "openai", "model", cfg.EmbedModel, "dims", cfg.EmbedDims)
+		return rag.NewOpenAIEmbedder(cfg.EmbedBaseURL, cfg.EmbedAPIKey, cfg.EmbedModel, cfg.EmbedDims), nil
+	case "mock":
+		slog.Warn("rag_embedder", "mode", "mock", "dims", cfg.EmbedDims,
+			"hint", "使用确定性 Mock 查询向量（仅联调）")
+		return rag.NewMockEmbedder(cfg.EmbedDims), nil
+	default:
+		return nil, fmt.Errorf("unknown EMBED_MODE %q (auto|openai|mock)", mode)
 	}
 }

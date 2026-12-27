@@ -157,8 +157,8 @@ func (r *Runner) runDelegatedWorker(
 	// Worker 独立上下文：不继承 Supervisor 历史，不共享 Supervisor 的 Checkpoints/Resume，避免检查点互踩与恢复串台。
 	// 仅透传 RunID 供工具审计关联；allowDelegate=false 禁止再注入 delegate_to_*。
 	var workerExtras *RunExtras
-	if extras != nil && extras.RunID != "" {
-		workerExtras = &RunExtras{RunID: extras.RunID}
+	if extras != nil {
+		workerExtras = &RunExtras{RunID: extras.RunID, FencingToken: extras.FencingToken, AssertOwnership: extras.AssertOwnership}
 	}
 	result, err := r.runOnce(ctx, sessionID, workerName, workerDef, nil, args.Task, budget, limits, emitter, workerExtras, false)
 	obs := DelegateObservation{
