@@ -19,9 +19,10 @@ participant "Engine" as Eng
 database Redis
 
 Client -> Admin: POST chat (Agent/session/message)
-Admin -> Admin: JWT / RBAC
+Admin -> Admin: JWT / RBAC；校验已有会话所有者与 Agent
+Admin -> Redis: 获取并续期 session 锁（fail-closed）
 Admin -> PG: 会话/消息落库；生成或复用 request_id
-Admin -> Redis: session 锁（fail-closed）
+Admin --> Client: SSE session（无业务序号）
 Admin -> LB: gRPC Chat(request_id, resume_from_seq?)
 LB -> Eng: 转发
 
@@ -46,6 +47,8 @@ end
 
 - 相同 `request_id` 只创建一个 run（阶段 1）
 - 事件带单调 `event_seq`，客户端可用 `Last-Event-ID` 续传（阶段 2）
+- 会话锁覆盖数据库准备和流处理，丢锁时取消上游，完成时回收续期任务
+- 只有顶层 DONE 提供主会话最终回答，Worker DONE 不会作为主回答写入历史
 
 ---
 
@@ -107,10 +110,17 @@ else 进行中
   Eng --> Admin: 继续推送
 end
 Admin --> Client: SSE 续传
+Admin -> PG: 只读匹配身份的 SUCCEEDED run 和顶层 DONE
+alt 数据库证明成功
+  Admin -> PG: 按 run 身份幂等物化最终回答
+  Admin --> Client: stream_complete（无 id）
+end
 @enduml
 ```
 
 说明：恢复允许在安全点 **重做**；客户端须按 `event_seq` 去重。  
+当 N 等于或超过最后一个事件，Engine 可返回空后缀。Admin 只有在共享数据库证明成功并完成历史物化后，才发送无序号完成控制事件。控制台内部消费该事件，没有完成证明的空流仍报告中断。详情见 [Admin 会话约定](../../agent-admin/README.md)。
+
 kill-owner 墙钟（Compose，合成陈旧 run）：`docs/drills/records/kill-owner-rto-20260813-225823.md`（**4.809s** / PASS）。不得写成生产 SLA。
 
 ---

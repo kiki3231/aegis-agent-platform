@@ -140,6 +140,8 @@ agent-admin :8080          Kafka doc.ingest
 | `agent-engine` | 状态机、lease、检查点、工具 / MCP / RAG、委派 | 不对外提供业务 REST CRUD |
 | `agent-ingest` | 消费入库任务、切片、Embedding、写 pgvector | 故障不得拖垮 Chat；不做 PDF/Word |
 
+Admin 与 Engine 共享 PostgreSQL。Engine 负责写入运行状态和事件，Admin 为幂等补齐会话最终回答，只读查询已授权会话对应的成功运行与顶层 DONE。已有数据库升级前请阅读 [007 迁移说明](docs/runbooks/message-completions-upgrade.md)，初始化脚本不会自动升级已有数据卷。
+
 分层图与时序见 [docs/architecture](docs/architecture/README.md)。Go / Java 边界见 [ADR 0003](docs/adr/0003-go-java-boundary.md)。
 
 ## 仓库结构
@@ -284,7 +286,7 @@ npm run dev   # http://localhost:5173（已代理 /api 与 /actuator 至 :8080�
 | Chat 返回 `LEASE_UNAVAILABLE` | 同上，Redis 中断期间拒绝执行 |
 | 接口返回 401 `invalid_token` | Token 过期或未带 `Authorization: Bearer`；重新换票 |
 | 发布接口 403 | 当前用户不是 `ADMIN` |
-| 建表报错 / 字段缺失 | 旧数据卷与新 schema 不一致，`docker compose -f deploy/docker-compose.yml down -v` 后重建（清空数据） |
+| 建表报错 / 字段缺失 | 先备份并核对 `data/migrations/`，按 [007 迁移说明](docs/runbooks/message-completions-upgrade.md) 升级已有库。只有明确可丢弃的本地数据卷才使用 `down -v` 重建，该操作会清空数据 |
 | Windows 上依赖装不起来 | 见 [`tips/`](tips/)：Docker、etcd、pgvector、Maven proto 排障 |
 
 ## 接口速查
@@ -303,6 +305,8 @@ npm run dev   # http://localhost:5173（已代理 /api 与 /actuator 至 :8080�
 免鉴权：`/`、`/debug.html`、`/static/**`、`/actuator/health`、`/actuator/info`、`/actuator/prometheus`。
 
 **SSE 事件**（`POST /api/v1/chat`，`text/event-stream`）：`session`、`thought`、`tool_call`、`tool_result`、`confirm_request`、`token`、`done`、`error`。事件 `id` 对齐 gRPC `event_seq`，支持 `Last-Event-ID` 请求头或 body 中 `resumeFromSeq` 续传。
+
+`session` 元数据在启动引擎前发送。共享数据库证明成功并完成历史物化后，Admin 还可发送无 `id` 的 `stream_complete` 传输控制事件，控制台内部消费该事件。它不会改变业务事件序号或 Engine 严格大于续传位置的规则。会话所有者限制与历史兼容边界见 [Admin 会话约定](agent-admin/README.md)。
 
 **gRPC**（`proto/agent.proto`，service `AgentEngine`）：`Chat(AgentRequest) → stream AgentEvent`、`CancelSession`、`ConfirmToolCall`。
 
@@ -348,6 +352,8 @@ docker compose -f deploy/docker-compose.yml config --quiet
 | [演练清单](docs/drills/fault-drill-checklist.md) | 配合 `scripts/drills/*.ps1` 执行 |
 | [压测指南](docs/loadtest/README.md) | 入口容量与压测方法 |
 | [备份恢复 Runbook](docs/runbooks/postgres-backup-restore.md) | pg_dump / restore 流程 |
+| [007 升级说明](docs/runbooks/message-completions-upgrade.md) | 已有库迁移、旧实例排空与回退边界 |
+| [Admin 与 Console 诊断](docs/reviews/admin-console-contracts-20261227.md) | 本轮影响范围、验证证据与兼容限制 |
 | [Kind 清单](deploy/k8s/README.md) | 本地可复现，非云生产 SLA |
 | [CONTRIBUTING](CONTRIBUTING.md) | 分支、提交、合并门槛 |
 
