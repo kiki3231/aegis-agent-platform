@@ -128,9 +128,7 @@ func (s *PostgresStore) AppendEventsBatch(ctx context.Context, events []Event) e
 		return nil
 	}
 	runID := events[0].RunID
-	var maxSeq int64
-	var maxToken int64
-	finalStatus := ""
+	token := events[0].FencingToken
 	seqs := make([]int64, len(events))
 	types := make([]string, len(events))
 	datas := make([]string, len(events))
@@ -142,44 +140,48 @@ func (s *PostgresStore) AppendEventsBatch(ctx context.Context, events []Event) e
 		datas[i] = nullableJSON(e.Data)
 		agents[i] = e.AgentName
 		statuses[i] = string(e.RunStatus)
-		if e.EventSeq > maxSeq {
-			maxSeq = e.EventSeq
-		}
-		if e.FencingToken > maxToken {
-			maxToken = e.FencingToken
-		}
-		if e.RunStatus != "" {
-			finalStatus = string(e.RunStatus)
-		}
 	}
 
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-
-	// 存储层 fencing token 单调校验（Kleppmann 模式）+ 禁止覆盖已终态状态
-	tag, err := tx.Exec(ctx, `
-UPDATE agent_runs
-SET last_event_seq = GREATEST(last_event_seq, $2),
+	// 同一语句内锁定 owner、追加事件并投影状态。重复事件没有 RETURNING 行，
+	// 因此不能借重放覆盖状态，也无需额外的 BEGIN/COMMIT 网络往返。
+	tag, err := s.pool.Exec(ctx, `
+WITH owner AS MATERIALIZED (
+  SELECT id, last_event_seq FROM agent_runs
+  WHERE id=$1 AND ($7 <= 0 OR fencing_token <= $7)
+  FOR UPDATE
+), inserted AS (
+  INSERT INTO run_events (run_id, event_seq, event_type, data, agent_name, run_status)
+  SELECT owner.id, event_seq, event_type, data::jsonb, agent_name, run_status
+  FROM owner CROSS JOIN unnest($2::bigint[], $3::text[], $4::text[], $5::text[], $6::text[])
+    AS event(event_seq, event_type, data, agent_name, run_status)
+  ON CONFLICT (run_id, event_seq) DO NOTHING
+  RETURNING event_seq, run_status
+), projected AS (
+  SELECT MAX(event_seq) AS max_seq,
+    COALESCE(
+      (array_agg(run_status ORDER BY event_seq) FILTER
+        (WHERE run_status IN ('SUCCEEDED','FAILED','CANCELLED')))[1],
+      (array_agg(run_status ORDER BY event_seq DESC) FILTER (WHERE run_status <> ''))[1]
+    ) AS next_status
+  FROM inserted WHERE event_seq > (SELECT last_event_seq FROM owner)
+)
+UPDATE agent_runs AS run
+SET last_event_seq = GREATEST(run.last_event_seq, COALESCE(projected.max_seq, 0)),
     status = CASE
-      WHEN $3 <> '' AND status NOT IN ('SUCCEEDED','FAILED','CANCELLED') THEN $3
-      ELSE status
+      WHEN run.status NOT IN ('SUCCEEDED','FAILED','CANCELLED')
+        THEN COALESCE(projected.next_status, run.status)
+      ELSE run.status
     END,
-    fencing_token = CASE
-      WHEN $4 > fencing_token THEN $4
-      ELSE fencing_token
-    END,
+    fencing_token = GREATEST(run.fencing_token, $7),
     updated_at = now()
-WHERE id=$1 AND ($4 <= 0 OR fencing_token <= $4)`,
-		runID, maxSeq, finalStatus, maxToken)
+FROM owner, projected WHERE run.id = owner.id`,
+		runID, seqs, types, datas, agents, statuses, token)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
 		var exists bool
-		if qerr := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM agent_runs WHERE id=$1)`, runID).Scan(&exists); qerr != nil {
+		if qerr := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM agent_runs WHERE id=$1)`, runID).Scan(&exists); qerr != nil {
 			return qerr
 		}
 		if !exists {
@@ -187,15 +189,7 @@ WHERE id=$1 AND ($4 <= 0 OR fencing_token <= $4)`,
 		}
 		return ErrFenced
 	}
-	_, err = tx.Exec(ctx, `
-INSERT INTO run_events (run_id, event_seq, event_type, data, agent_name, run_status)
-SELECT $1, unnest($2::bigint[]), unnest($3::text[]), unnest($4::text[])::jsonb, unnest($5::text[]), unnest($6::text[])
-ON CONFLICT (run_id, event_seq) DO NOTHING`,
-		runID, seqs, types, datas, agents, statuses)
-	if err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return nil
 }
 
 func (s *PostgresStore) ListEventsAfter(ctx context.Context, runID string, afterSeq int64) ([]Event, error) {
@@ -227,6 +221,13 @@ func (s *PostgresStore) SaveCheckpoint(ctx context.Context, runID, kind string, 
 		return Checkpoint{}, err
 	}
 	defer tx.Rollback(ctx)
+	var existingRun string
+	if err := tx.QueryRow(ctx, `SELECT id FROM agent_runs WHERE id=$1 FOR UPDATE`, runID).Scan(&existingRun); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Checkpoint{}, ErrNotFound
+		}
+		return Checkpoint{}, err
+	}
 
 	var next int64
 	err = tx.QueryRow(ctx, `
