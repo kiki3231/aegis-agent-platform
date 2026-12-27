@@ -213,8 +213,10 @@ class Driver:
         replacement = "zero-cutoff replacement must not replace the first request " + self.prefix
         persisted = [event for event in events if event["id"] is not None]
         for message in (original, replacement):
-            replay, _ = self.chat(agent, message, body={"requestId": request["requestId"], "sessionId": session,
-                "runId": run_id, "resumeFromSeq": 0})
+            retry = {"requestId": request["requestId"], "sessionId": session, "resumeFromSeq": 0}
+            if message == replacement:
+                retry["runId"] = run_id
+            replay, _ = self.chat(agent, message, body=retry)
             require([event for event in replay if event["id"] is not None] == persisted, "zero-cutoff replay changed the full persisted event stream")
             repeated = self.event(replay, "done")
             require(repeated["run_id"] == run_id and repeated["final_answer"] == done["final_answer"], "zero-cutoff replay changed run or answer")
