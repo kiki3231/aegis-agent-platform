@@ -16,7 +16,7 @@ python scripts/verification/drive.py --state $state --feature chat_replay --feat
 
 计算器必须实际产生 42，答案引用工具观察。重放答案一致，返回序号严格大于 cutoff，messages 不重复。确认前必须已收到 session 元数据。拒绝及超时不执行工具，批准后的私网 fixture 地址仍应被 SSRF 防护拒绝。截断与上游错误产生 error 且没有 done，收到慢流 token 后取消应结束为 error。
 
-同一 session 和 requestId 从序号 0 重试时必须完整重放原事件，run 与答案保持一致，messages 总数、user 数与 assistant 数均不增加。分别用原消息和修改后的消息重试，原请求文本保持首次写入值。之后发送新的请求，核对真实模型 HTTP 请求只含一次原用户消息，并完整保留历史 assistant tool_calls、对应 tool 结果和最终回答。
+同一 session 和 requestId 从序号 0 重试时必须完整重放原事件，run 与答案保持一致，messages 总数、user 数与 assistant 数均不增加。首次用原消息且省略 runId，模拟首帧丢失后仅凭 requestId 找回运行。第二次携带 runId 并修改消息，原请求文本保持首次写入值。之后发送新的请求，核对真实模型 HTTP 请求只含一次原用户消息，并完整保留历史 assistant tool_calls、对应 tool 结果和最终回答。
 
 ## Gotchas
 

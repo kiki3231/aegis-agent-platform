@@ -157,6 +157,9 @@ class ReplayVerificationTests(unittest.TestCase):
         self.assertEqual(zero_retries[0], "[calc] verification calculate 6*7")
         self.assertNotEqual(zero_retries[0], zero_retries[1])
         self.assertEqual([call["resumeFromSeq"] for call in calls if "resumeFromSeq" in call], [1, 3, 13, 0, 0])
+        zero_calls = [call for call in calls if call.get("resumeFromSeq") == 0]
+        self.assertNotIn("runId", zero_calls[0])
+        self.assertEqual(zero_calls[1]["runId"], "run-1")
         self.assertTrue(any(action.get("evidence") == "zero-cutoff replay preserved transcript and tool history" for action in actions))
 
     def test_zero_cutoff_duplicate_user_is_a_failure(self):
