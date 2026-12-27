@@ -133,6 +133,19 @@ test('uploadDocument creates a stable retry identity before a network failure', 
   });
 });
 
+test('uploadDocument preserves the callers document identity across a failed retry', async (t) => {
+  const payload = { title: 'retry', content: '# markdown', externalId: '  existing-document  ' };
+  t.mock.method(globalThis, 'fetch', async (_path, init) => {
+    assert.equal(JSON.parse(init.body).externalId, 'existing-document');
+    return new Response('{}', { status: 503, headers: { 'X-Document-External-Id': '%invalid' } });
+  });
+  await assert.rejects(api.uploadDocument('test-token', 1, payload), (error) => {
+    assert.equal(error.documentExternalId, 'existing-document');
+    return true;
+  });
+  assert.equal(payload.externalId, '  existing-document  ');
+});
+
 test('loadAuth rejects malformed persisted sessions before rendering role-dependent pages', (t) => {
   let raw;
   const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');

@@ -14,9 +14,11 @@ const STORAGE_KEY = 'aegis_console_auth_v1';
 
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  documentExternalId?: string;
+  constructor(status: number, message: string, documentExternalId?: string) {
     super(message);
     this.status = status;
+    this.documentExternalId = documentExternalId;
   }
 }
 
@@ -78,7 +80,16 @@ async function request<T>(path: string, token?: string, init?: RequestInit): Pro
   const resp = await fetch(path, { ...init, headers });
   if (!resp.ok) {
     const txt = await resp.text();
-    throw new ApiError(resp.status, translateHttpError(resp.status, txt));
+    let documentExternalId: string | undefined;
+    const encoded = resp.headers.get('X-Document-External-Id');
+    if (encoded) {
+      try {
+        documentExternalId = decodeURIComponent(encoded.replace(/\+/g, ' '));
+      } catch {
+        documentExternalId = undefined;
+      }
+    }
+    throw new ApiError(resp.status, translateHttpError(resp.status, txt), documentExternalId);
   }
   if (resp.status === 204) return undefined as T;
   const text = await resp.text();
@@ -242,15 +253,26 @@ export const api = {
     return request<KbDocumentEntity[]>(`/api/v1/knowledge-bases/${kbId}/documents`, token);
   },
 
-  uploadDocument(
+  async uploadDocument(
     token: string,
     kbId: number,
     payload: { title: string; content: string; source?: string; externalId?: string; contentType?: string }
   ) {
-    return request<Record<string, unknown>>(`/api/v1/knowledge-bases/${kbId}/documents`, token, {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
+    const externalId = payload.externalId?.trim() || Array.from(
+      crypto.getRandomValues(new Uint8Array(16)), (value) => value.toString(16).padStart(2, '0')
+    ).join('');
+    try {
+      return await request<Record<string, unknown>>(`/api/v1/knowledge-bases/${kbId}/documents`, token, {
+        method: 'POST',
+        body: JSON.stringify({ ...payload, externalId }),
+      });
+    } catch (error) {
+      if (error instanceof ApiError) {
+        error.documentExternalId ??= externalId;
+        throw error;
+      }
+      throw new ApiError(0, error instanceof Error ? error.message : String(error), externalId);
+    }
   },
 
   confirmToolCall(
