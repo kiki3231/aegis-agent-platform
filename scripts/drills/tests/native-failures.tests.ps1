@@ -12,12 +12,21 @@ function Invoke-FakeDocker {
     } elseif (($arguments -contains "pg_restore") -and $global:AegisDrillFailRestore) {
         $global:LASTEXITCODE = 9
         Write-Output "simulated restore failure"
+    } elseif ($arguments[0] -eq "stats") {
+        Write-Output "0.01%|20MiB / 1GiB"
+    } elseif ($arguments -contains "wget") {
+        if ($global:AegisDrillMissingMetrics) { Write-Output "metrics unavailable" } else { Write-Output "go_goroutines 4`ngo_memstats_alloc_bytes 100" }
     } elseif ($arguments -contains "-tAc") {
         $global:AegisDrillSelectCalls++
         if ($global:AegisDrillSelectCalls -eq 2) { Write-Output "0" } else { Write-Output "1" }
     } else {
         Write-Output "mock command succeeded"
     }
+}
+
+function Invoke-FakeGo {
+    $global:LASTEXITCODE = 0
+    if ($global:AegisDrillFailLoad) { Write-Output "ok=0 fail=1 overloaded=0 rate_limited=0 error_rate=1.0000" } else { Write-Output "ok=1 fail=0 overloaded=0 rate_limited=0 error_rate=0.0000" }
 }
 
 function Invoke-FakeKubectl {
@@ -54,9 +63,11 @@ function Assert-DrillOutcome([string]$Name, [hashtable]$Parameters, [bool]$Shoul
 try {
     $directory = Join-Path $workspace "scripts/drills"
     New-Item -ItemType Directory -Path $directory -Force | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $workspace "agent-engine") -Force | Out-Null
     Copy-Item -Path (Join-Path $source "*.ps1") -Destination $directory
     Set-Alias -Name docker -Value Invoke-FakeDocker -Scope Script
     Set-Alias -Name kubectl -Value Invoke-FakeKubectl -Scope Script
+    Set-Alias -Name go -Value Invoke-FakeGo -Scope Script
     $global:AegisDrillFailRestore = $true
     $global:AegisDrillFailUndo = $true
     Assert-DrillOutcome "postgres-backup-restore.ps1" @{} $true
@@ -65,6 +76,14 @@ try {
     $global:AegisDrillFailUndo = $false
     Assert-DrillOutcome "postgres-backup-restore.ps1" @{} $false
     Assert-DrillOutcome "k8s-rollout.ps1" @{ Apply = $true } $false
+    $global:AegisDrillMissingMetrics = $true
+    $global:AegisDrillFailLoad = $false
+    Assert-DrillOutcome "resource-leak-observe.ps1" @{ DurationSec = 1; IntervalSec = 1; RequestsPerWave = 1 } $true
+    $global:AegisDrillMissingMetrics = $false
+    $global:AegisDrillFailLoad = $true
+    Assert-DrillOutcome "resource-leak-observe.ps1" @{ DurationSec = 1; IntervalSec = 1; RequestsPerWave = 1 } $true
+    $global:AegisDrillFailLoad = $false
+    Assert-DrillOutcome "resource-leak-observe.ps1" @{ DurationSec = 1; IntervalSec = 1; RequestsPerWave = 1 } $false
     if ($failed.Count -gt 0) { throw ($failed -join "`n") }
     Write-Output "PASS Required command failures cannot produce successful drill evidence"
 } finally {
@@ -77,4 +96,5 @@ try {
     if (Test-Path -LiteralPath $resolved) { Remove-Item -LiteralPath $resolved -Recurse -Force }
     Remove-Variable -Name AegisDrillSelectCalls -Scope Global -ErrorAction SilentlyContinue
     Remove-Variable -Name AegisDrillFailRestore, AegisDrillFailUndo -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable -Name AegisDrillMissingMetrics, AegisDrillFailLoad -Scope Global -ErrorAction SilentlyContinue
 }
