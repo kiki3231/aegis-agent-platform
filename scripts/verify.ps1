@@ -47,6 +47,7 @@ try {
     }
     Invoke-VerificationCheck 'verification-harness-contracts' '.' { & python -m unittest discover -s scripts/verification -p 'test_*.py' -v }
     Invoke-VerificationCheck 'verification-python-compile' '.' { & python -m compileall -q scripts/verification }
+    Invoke-VerificationCheck 'admin-dependency-audit-contracts' '.' { & python -m unittest discover -s agent-admin/tools -p 'test_*.py' -v }
     foreach ($module in @('agent-engine','agent-ingest')) {
         Invoke-VerificationCheck "$module-format" $module {
             $unformatted = & gofmt -l .
@@ -76,6 +77,16 @@ try {
                 "-Daegis.test.db-password=$env:AEGIS_TEST_DB_PASSWORD" verify
         } else {
             & mvn --batch-mode --no-transfer-progress verify
+        }
+    }
+    if ($Security) {
+        $runtimeList = Join-Path $evidence 'admin-runtime-dependencies.txt'
+        Invoke-VerificationCheck 'admin-runtime-dependencies' 'agent-admin' {
+            & mvn --batch-mode --no-transfer-progress org.apache.maven.plugins:maven-dependency-plugin:3.11.0:list `
+                '-DincludeScope=runtime' '-DappendOutput=false' "-DoutputFile=$runtimeList"
+        }
+        Invoke-VerificationCheck 'admin-vulnerabilities' '.' {
+            & python agent-admin/tools/audit_runtime_dependencies.py --runtime-list $runtimeList --report-dir (Join-Path $evidence 'admin-dependency-audit')
         }
     }
     Invoke-VerificationCheck 'compose-config' '.' { & docker compose -f deploy/docker-compose.yml config --quiet }

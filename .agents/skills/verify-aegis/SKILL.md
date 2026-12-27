@@ -87,6 +87,8 @@ pwsh -NoProfile -File scripts/verify.ps1 -Integration -KafkaIntegration -Securit
 
 `scripts/verify.ps1 -KafkaIntegration` 还会执行真实分区发现回归，要求 `KAFKA_TEST_BROKERS` 指向一次性 broker，且 advertised listener 对执行测试的主机可达。隔离栈 broker 仅发布容器内部地址，相关测试应在同一 Docker 网络运行。CI 的 Kafka Contracts 使用独立 broker 执行带 race 的同一测试。
 
-`-Security` 使用固定版本的 govulncheck 检查两个 Go 模块，并向官方 npm registry 查询锁定依赖的公告。它需要网络，工具或公告源不可用时应失败并保留日志，不得当成零漏洞。扫描使用实际构建工具链，更新 Go 版本后重新运行。默认 npm 镜像可能没有 audit API，因此此命令只对该次检查显式选择官方 registry，不修改全局配置。
+`-Security` 使用固定版本的 govulncheck 检查两个 Go 模块，向官方 npm registry 查询锁定依赖的公告，并以固定 Maven Dependency Plugin 3.11.0 导出当前 runtime/compile 坐标后查询 OSV。它需要网络，工具或公告源不可用时应失败并保留日志，不得当成零漏洞。Go 扫描使用实际构建工具链，更新 Go 版本后重新运行。默认 npm 镜像可能没有 audit API，因此此命令只对该次检查显式选择官方 registry，不修改全局配置。
+
+Admin 唯一公告适用性例外绑定精确坐标、版本、公告、源码哈希、parser 所有者和复审到期日。新增命中、源码变化、例外失效或到期必须失败，先重新评审，不能扩展通配忽略。方法和当前边界见 [Admin 依赖审查](../../../docs/reviews/admin-runtime-dependencies-20261227.md)。
 
 新增或改变用户流程后同步 feature map，并用 `/maintain-verification-skill` 维护覆盖范围。技能变更后重新执行 Launch、Doctor、映射流程、Capture、Cleanup，并确认清理后证据仍存在。

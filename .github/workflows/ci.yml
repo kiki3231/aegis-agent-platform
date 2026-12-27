@@ -105,6 +105,12 @@ jobs:
           node-version: "24"
           cache: npm
           cache-dependency-path: agent-console/package-lock.json
+      - name: Setup Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
       - name: Check published vulnerability databases
         run: make security
 
@@ -234,6 +240,8 @@ jobs:
         run: python3 -m unittest discover -s scripts/verification -p 'test_*.py' -v
       - name: Compile Python helpers
         run: python3 -m compileall -q scripts/verification
+      - name: Verify Maven audit failure contracts
+        run: python3 -m unittest discover -s agent-admin/tools -p 'test_*.py' -v
 
   kafka-contracts:
     name: Kafka Contracts

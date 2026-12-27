@@ -68,6 +68,7 @@ test-integration:
 verify:
 	python -m unittest discover -s scripts/verification -p 'test_*.py' -v
 	python -m compileall -q scripts/verification
+	python -m unittest discover -s agent-admin/tools -p 'test_*.py' -v
 	cd agent-console && npm ci && npm test && npm run build
 	cd agent-engine && test -z "$$(gofmt -l .)" && go vet ./... && go test -race -count=1 ./...
 	cd agent-ingest && test -z "$$(gofmt -l .)" && go vet ./... && go test -race -count=1 ./...
@@ -78,3 +79,6 @@ security:
 	cd agent-engine && go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 	cd agent-ingest && go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 	cd agent-console && npm audit --registry=https://registry.npmjs.org
+	python -m unittest discover -s agent-admin/tools -p 'test_*.py' -v
+	cd agent-admin && mvn --batch-mode --no-transfer-progress org.apache.maven.plugins:maven-dependency-plugin:3.11.0:list -DincludeScope=runtime -DappendOutput=false -DoutputFile=target/runtime-dependencies.txt
+	python agent-admin/tools/audit_runtime_dependencies.py --runtime-list agent-admin/target/runtime-dependencies.txt --report-dir artifacts/admin-dependencies/gate
