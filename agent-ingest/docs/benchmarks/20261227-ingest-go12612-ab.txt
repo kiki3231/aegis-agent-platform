@@ -1,0 +1,86 @@
+Baseline 939346f206a973b06a7ff6c71dfd6767a50f86d8; candidate 8e750c8fa62b85c8ebc2965d3f2f62588c5aaa83
+Both binaries Go1.26.12 windows/amd64 CGO_ENABLED=0 GOMAXPROCS=2
+Same postgres_benchmark_test.go overlay SHA256=476FDD6699ED329D924E76CCC90E91535FB0A7D31EDB649E3B8982CD0C42077F
+Same current deploy/init.sql read by both executables via shared working directory
+Five alternating pairs, five documents per measured sample, 100 chunks/document, vector1536
+Exclusive disposable PostgreSQL measurement window granted by parent at 2026-12-27T18:24:00Z
+RUN=1 VARIANT=baseline START=2026-12-27T18:24:19.6017566Z
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-ingest/internal/store
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkStoreDocumentIngest-2   	       5	 192402520 ns/op	   0.62 MB/s	        66.65 chunk-ms/doc	       100.0 chunks/doc	       119.7 embed-ms/doc	         0 errors	13279937 B/op	    4376 allocs/op
+PASS
+END=2026-12-27T18:24:21.2869715Z EXIT=0
+RUN=1 VARIANT=candidate START=2026-12-27T18:24:21.3465140Z
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-ingest/internal/store
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkStoreDocumentIngest-2   	       5	  77509800 ns/op	   1.55 MB/s	        33.86 chunk-ms/doc	       100.0 chunks/doc	        36.39 embed-ms/doc	         0 errors	12239571 B/op	    2385 allocs/op
+PASS
+END=2026-12-27T18:24:22.2625375Z EXIT=0
+RUN=2 VARIANT=baseline START=2026-12-27T18:24:22.2755834Z
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-ingest/internal/store
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkStoreDocumentIngest-2   	       5	 173088600 ns/op	   0.69 MB/s	        65.88 chunk-ms/doc	       100.0 chunks/doc	       101.6 embed-ms/doc	         0 errors	13279566 B/op	    4372 allocs/op
+PASS
+END=2026-12-27T18:24:23.6709629Z EXIT=0
+RUN=2 VARIANT=candidate START=2026-12-27T18:24:23.6821997Z
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-ingest/internal/store
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkStoreDocumentIngest-2   	       5	  54398960 ns/op	   2.21 MB/s	        11.82 chunk-ms/doc	       100.0 chunks/doc	        36.78 embed-ms/doc	         0 errors	12239713 B/op	    2386 allocs/op
+PASS
+END=2026-12-27T18:24:24.3219376Z EXIT=0
+RUN=3 VARIANT=baseline START=2026-12-27T18:24:24.3338944Z
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-ingest/internal/store
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkStoreDocumentIngest-2   	       5	 168634080 ns/op	   0.71 MB/s	        64.11 chunk-ms/doc	       100.0 chunks/doc	        98.83 embed-ms/doc	         0 errors	13278864 B/op	    4375 allocs/op
+PASS
+END=2026-12-27T18:24:25.6684002Z EXIT=0
+RUN=3 VARIANT=candidate START=2026-12-27T18:24:25.6815977Z
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-ingest/internal/store
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkStoreDocumentIngest-2   	       5	  44266660 ns/op	   2.71 MB/s	        10.43 chunk-ms/doc	       100.0 chunks/doc	        28.37 embed-ms/doc	         0 errors	12239409 B/op	    2383 allocs/op
+PASS
+END=2026-12-27T18:24:26.2766523Z EXIT=0
+RUN=4 VARIANT=baseline START=2026-12-27T18:24:26.2971242Z
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-ingest/internal/store
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkStoreDocumentIngest-2   	       5	 169576720 ns/op	   0.71 MB/s	        63.88 chunk-ms/doc	       100.0 chunks/doc	        99.64 embed-ms/doc	         0 errors	13278604 B/op	    4372 allocs/op
+PASS
+END=2026-12-27T18:24:27.6640879Z EXIT=0
+RUN=4 VARIANT=candidate START=2026-12-27T18:24:27.6768116Z
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-ingest/internal/store
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkStoreDocumentIngest-2   	       5	  50554620 ns/op	   2.37 MB/s	        10.68 chunk-ms/doc	       100.0 chunks/doc	        34.27 embed-ms/doc	         0 errors	12240028 B/op	    2387 allocs/op
+PASS
+END=2026-12-27T18:24:28.3069206Z EXIT=0
+RUN=5 VARIANT=baseline START=2026-12-27T18:24:28.3205647Z
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-ingest/internal/store
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkStoreDocumentIngest-2   	       5	 155719160 ns/op	   0.77 MB/s	        57.01 chunk-ms/doc	       100.0 chunks/doc	        93.46 embed-ms/doc	         0 errors	13279222 B/op	    4370 allocs/op
+PASS
+END=2026-12-27T18:24:29.5607459Z EXIT=0
+RUN=5 VARIANT=candidate START=2026-12-27T18:24:29.5754190Z
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-ingest/internal/store
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkStoreDocumentIngest-2   	       5	  50666060 ns/op	   2.37 MB/s	        10.56 chunk-ms/doc	       100.0 chunks/doc	        34.37 embed-ms/doc	         0 errors	12239689 B/op	    2386 allocs/op
+PASS
+END=2026-12-27T18:24:30.1735888Z EXIT=0
