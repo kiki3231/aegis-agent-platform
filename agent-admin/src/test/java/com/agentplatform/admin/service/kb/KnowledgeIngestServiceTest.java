@@ -54,12 +54,7 @@ class KnowledgeIngestServiceTest {
         kb.setId(7L);
         kb.setName("demo-kb");
         when(kbRepo.findById(7L)).thenReturn(Optional.of(kb));
-        when(docRepo.findByKbIdAndExternalId(7L, "doc-a")).thenReturn(Optional.empty());
-        when(docRepo.save(any(KbDocumentEntity.class))).thenAnswer(inv -> {
-            KbDocumentEntity d = inv.getArgument(0);
-            d.setId(42L);
-            return d;
-        });
+        stubPendingDocument(42L);
 
         UploadKbDocumentRequest req = new UploadKbDocumentRequest();
         req.setTitle("Lease 语义");
@@ -72,6 +67,7 @@ class KnowledgeIngestServiceTest {
         assertEquals("pending", out.get("status"));
         assertEquals("doc-a", out.get("external_id"));
         assertNotNull(out.get("message_id"));
+        verify(docRepo).upsertPending(7L, "Lease 语义", "demo.md", "doc-a");
 
         ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
         verify(publisher).publish(eq("7:doc-a"), payload.capture());
@@ -99,12 +95,7 @@ class KnowledgeIngestServiceTest {
         KnowledgeBaseEntity kb = new KnowledgeBaseEntity();
         kb.setId(1L);
         when(kbRepo.findById(1L)).thenReturn(Optional.of(kb));
-        when(docRepo.findByKbIdAndExternalId(any(), any())).thenReturn(Optional.empty());
-        when(docRepo.save(any(KbDocumentEntity.class))).thenAnswer(inv -> {
-            KbDocumentEntity d = inv.getArgument(0);
-            d.setId(9L);
-            return d;
-        });
+        KbDocumentEntity pending = stubPendingDocument(9L);
         doThrow(new IllegalStateException("broker down")).when(publisher).publish(any(), any());
 
         UploadKbDocumentRequest req = new UploadKbDocumentRequest();
@@ -112,11 +103,12 @@ class KnowledgeIngestServiceTest {
         req.setContent("hello markdown");
         ResponseStatusException ex = assertThrows(ResponseStatusException.class, () -> svc.uploadMarkdown(1L, req));
         assertEquals(503, ex.getStatusCode().value());
-        verify(docRepo).save(any(KbDocumentEntity.class));
-        ArgumentCaptor<KbDocumentEntity> pending = ArgumentCaptor.forClass(KbDocumentEntity.class);
-        verify(docRepo).save(pending.capture());
+        ArgumentCaptor<String> externalId = ArgumentCaptor.forClass(String.class);
+        verify(docRepo).upsertPending(eq(1L), eq("x"), eq(""), externalId.capture());
+        assertEquals("pending", pending.getStatus());
         assertNotNull(ex.getHeaders().getFirst("X-Document-External-Id"));
-        assertEquals(pending.getValue().getExternalId(), URLDecoder.decode(
+        assertEquals(externalId.getValue(), pending.getExternalId());
+        assertEquals(pending.getExternalId(), URLDecoder.decode(
                 ex.getHeaders().getFirst("X-Document-External-Id"), StandardCharsets.UTF_8));
         assertEquals("9", ex.getHeaders().getFirst("X-Document-Id"));
     }
@@ -126,11 +118,7 @@ class KnowledgeIngestServiceTest {
         KnowledgeBaseEntity kb = new KnowledgeBaseEntity();
         kb.setId(1L);
         when(kbRepo.findById(1L)).thenReturn(Optional.of(kb));
-        when(docRepo.save(any(KbDocumentEntity.class))).thenAnswer(inv -> {
-            KbDocumentEntity doc = inv.getArgument(0);
-            doc.setId(19L);
-            return doc;
-        });
+        stubPendingDocument(19L);
         doThrow(new IllegalStateException("broker down")).when(publisher).publish(any(), any());
         var mvc = MockMvcBuilders.standaloneSetup(new KnowledgeBaseController(svc)).build();
 
@@ -183,4 +171,17 @@ class KnowledgeIngestServiceTest {
         verifyNoInteractions(docRepo, publisher);
     }
 
+    private KbDocumentEntity stubPendingDocument(Long id) {
+        KbDocumentEntity document = new KbDocumentEntity();
+        document.setId(id);
+        when(docRepo.upsertPending(anyLong(), anyString(), anyString(), anyString())).thenAnswer(inv -> {
+            document.setKbId(inv.getArgument(0));
+            document.setTitle(inv.getArgument(1));
+            document.setSource(inv.getArgument(2));
+            document.setExternalId(inv.getArgument(3));
+            document.setStatus("pending");
+            return document;
+        });
+        return document;
+    }
 }

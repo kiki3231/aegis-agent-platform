@@ -110,7 +110,7 @@ public class KnowledgeIngestService {
         String source = req.getSource() == null ? "" : req.getSource().trim();
         String messageId = UUID.randomUUID().toString().replace("-", "");
 
-        KbDocumentEntity doc = upsertPending(kb.getId(), title, source, externalId);
+        KbDocumentEntity doc = docRepo.upsertPending(kb.getId(), title, source, externalId);
         String payload;
         try {
             payload = mapper.writeValueAsString(ingestPayload(messageId, kb.getId(), externalId, title, source, contentType, content));
@@ -125,16 +125,6 @@ public class KnowledgeIngestService {
         }
         log.info("doc_ingest_enqueued kb_id={} doc_id={} message_id={}", kb.getId(), doc.getId(), messageId);
         return toUploadView(doc, messageId);
-    }
-
-    private KbDocumentEntity upsertPending(Long kbId, String title, String source, String externalId) {
-        KbDocumentEntity doc = docRepo.findByKbIdAndExternalId(kbId, externalId).orElseGet(KbDocumentEntity::new);
-        doc.setKbId(kbId);
-        doc.setTitle(title);
-        doc.setSource(source);
-        doc.setExternalId(externalId);
-        doc.setStatus("pending");
-        return docRepo.save(doc);
     }
 
     static String normalizeContentType(String raw) {
