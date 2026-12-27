@@ -6,6 +6,8 @@ import com.agentplatform.admin.entity.AgentEntity;
 import com.agentplatform.admin.entity.AgentVersionEntity;
 import com.agentplatform.admin.service.AgentService;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
 import java.util.Map;
@@ -48,8 +50,8 @@ public class AgentController {
     @PostMapping("/{id}/publish")
     public AgentVersionEntity publish(@PathVariable Long id, @RequestBody Map<String, Integer> body) {
         Integer version = body.get("version");
-        if (version == null) {
-            throw new IllegalArgumentException("version 必填");
+        if (version == null || version <= 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "version 必须为正整数");
         }
         return agentService.publish(id, version);
     }

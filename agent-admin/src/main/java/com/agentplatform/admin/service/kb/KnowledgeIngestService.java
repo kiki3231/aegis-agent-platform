@@ -2,6 +2,7 @@ package com.agentplatform.admin.service.kb;
 
 import com.agentplatform.admin.dto.CreateKnowledgeBaseRequest;
 import com.agentplatform.admin.dto.UploadKbDocumentRequest;
+import com.agentplatform.admin.dto.RequestValidation;
 import com.agentplatform.admin.entity.KbDocumentEntity;
 import com.agentplatform.admin.entity.KnowledgeBaseEntity;
 import com.agentplatform.admin.repository.KbDocumentRepository;
@@ -55,6 +56,8 @@ public class KnowledgeIngestService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "name 必填");
         }
         String name = req.getName().trim();
+        RequestValidation.maxLength(name, "name", 128);
+        RequestValidation.maxLength(req.getEmbedModel() == null ? null : req.getEmbedModel().trim(), "embedModel", 128);
         if (kbRepo.findByName(name).isPresent()) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "知识库名称已存在");
         }
@@ -94,13 +97,13 @@ public class KnowledgeIngestService {
             throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE,
                     "content 超过 " + MAX_CONTENT_CHARS + " 字符");
         }
+        RequestValidation.maxLength(title, "title", 512);
+        RequestValidation.maxLength(req.getSource() == null ? null : req.getSource().trim(), "source", 512);
         String contentType = normalizeContentType(req.getContentType());
         String externalId = req.getExternalId() == null || req.getExternalId().isBlank()
                 ? UUID.randomUUID().toString().replace("-", "")
                 : req.getExternalId().trim();
-        if (externalId.length() > 256) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "externalId 过长");
-        }
+        RequestValidation.maxLength(externalId, "externalId", 256);
         String source = req.getSource() == null ? "" : req.getSource().trim();
         String messageId = UUID.randomUUID().toString().replace("-", "");
 

@@ -3,6 +3,8 @@ package com.agentplatform.admin.service;
 import com.agentplatform.admin.controller.AgentController;
 import com.agentplatform.admin.dto.CreateAgentRequest;
 import com.agentplatform.admin.dto.RegisterToolRequest;
+import com.agentplatform.admin.dto.RequestValidation;
+import org.junit.jupiter.api.Test;
 import com.agentplatform.admin.dto.UpsertMcpServerRequest;
 import com.agentplatform.admin.repository.AgentRepository;
 import com.agentplatform.admin.repository.AgentVersionRepository;
@@ -18,6 +20,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
+import static org.mockito.ArgumentMatchers.any;
 
 class RegistrationValidationTest {
     private final ObjectMapper mapper = new ObjectMapper();
@@ -121,6 +124,25 @@ class RegistrationValidationTest {
 
         assertBadRequest(() -> controller.publish(1L, body));
         verifyNoInteractions(service);
+    }
+
+    @Test
+    void storageLengthCountsUnicodeCharacters() {
+        assertDoesNotThrow(() -> RequestValidation.requireText("😀".repeat(128), "name", 128));
+        assertBadRequest(() -> RequestValidation.requireText("😀".repeat(129), "name", 128));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"builtin", "mcp"})
+    void nonHttpToolsKeepTheirOptionalEndpoint(String type) {
+        ToolRepository repository = mock(ToolRepository.class);
+        OutboxPublisher outbox = mock(OutboxPublisher.class);
+        RegisterToolRequest request = new RegisterToolRequest();
+        request.setName("existing-handler");
+        request.setType(type);
+
+        assertEquals(type, new ToolRegistryService(repository, outbox, mapper).register(request).getType());
+        verify(repository).save(any());
     }
 
     private static void assertBadRequest(Runnable action) {
