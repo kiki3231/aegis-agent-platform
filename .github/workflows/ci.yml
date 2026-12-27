@@ -168,6 +168,10 @@ jobs:
           distribution: temurin
           java-version: "17"
           cache: maven
+      - name: Initialize disposable PostgreSQL schema
+        env:
+          PGPASSWORD: ci-verification-only
+        run: psql --host localhost --username verify --dbname aegis_verify --set ON_ERROR_STOP=1 --file deploy/init.sql
       - name: Engine ownership and persistence contracts
         working-directory: agent-engine
         run: go test -race -tags=integration ./cmd/ ./internal/runstore/ ./internal/rag/ -count=1 -v

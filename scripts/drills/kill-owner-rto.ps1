@@ -84,7 +84,7 @@ VALUES ('$syntheticId', 1, 'post_llm',
   NOW() - INTERVAL '2 minutes')
 ON CONFLICT (run_id, checkpoint_seq) DO NOTHING;
 "@
-$sqlPath = Join-Path $env:TEMP "kill-owner-rto-$DrillTs.sql"
+$sqlPath = Join-Path ([System.IO.Path]::GetTempPath()) ("kill-owner-rto-" + [guid]::NewGuid().ToString("N") + ".sql")
 [System.IO.File]::WriteAllText($sqlPath, $insert)
 try {
         Get-Content -LiteralPath $sqlPath -Raw -Encoding UTF8 | docker exec -i $Postgres psql -U $PgUser -d $PgDb -v ON_ERROR_STOP=1 | Out-Host
