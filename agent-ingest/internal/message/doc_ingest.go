@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 )
 
 // DocIngest 是 Kafka topic doc.ingest 的消息体（at-least-once）。
@@ -53,6 +54,20 @@ func ParseDocIngest(raw []byte) (*DocIngest, error) {
 	}
 	if m.ExternalID == "" {
 		m.ExternalID = m.MessageID
+	}
+	for _, field := range []struct {
+		name  string
+		value string
+		limit int
+	}{
+		{"message_id", m.MessageID, 128},
+		{"external_id", m.ExternalID, 256},
+		{"title", m.Title, 512},
+		{"source", m.Source, 512},
+	} {
+		if utf8.RuneCountInString(field.value) > field.limit {
+			return nil, fmt.Errorf("doc.ingest: %s exceeds %d characters", field.name, field.limit)
+		}
 	}
 	return &m, nil
 }

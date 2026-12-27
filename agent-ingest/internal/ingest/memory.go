@@ -12,15 +12,16 @@ import (
 
 // MemoryProcessor 进程内 Inbox/文档/向量存储（单测）。
 type MemoryProcessor struct {
-	mu      sync.Mutex
-	inbox   map[string]string
-	docs    map[string]int64
-	chunks  map[int64][]chunk.Chunk
-	embeds  map[int64]map[int][]float32
-	outbox  int
-	pub     int
-	doneDoc map[int64]bool
-	nextDoc int64
+	mu        sync.Mutex
+	inbox     map[string]string
+	docs      map[string]int64
+	chunks    map[int64][]chunk.Chunk
+	embeds    map[int64]map[int64][]float32
+	outbox    int
+	pub       int
+	doneDoc   map[int64]bool
+	nextDoc   int64
+	nextChunk int64
 }
 
 func NewMemoryProcessor() *MemoryProcessor {
@@ -28,7 +29,7 @@ func NewMemoryProcessor() *MemoryProcessor {
 		inbox:   make(map[string]string),
 		docs:    make(map[string]int64),
 		chunks:  make(map[int64][]chunk.Chunk),
-		embeds:  make(map[int64]map[int][]float32),
+		embeds:  make(map[int64]map[int64][]float32),
 		doneDoc: make(map[int64]bool),
 	}
 }
@@ -52,8 +53,12 @@ func (m *MemoryProcessor) ProcessMarkdown(_ context.Context, _ string, _ []byte,
 	}
 	cp := make([]chunk.Chunk, len(chunks))
 	copy(cp, chunks)
+	for i := range cp {
+		m.nextChunk++
+		cp[i].ID = m.nextChunk
+	}
 	m.chunks[docID] = cp
-	m.embeds[docID] = make(map[int][]float32)
+	m.embeds[docID] = make(map[int64][]float32)
 	m.doneDoc[docID] = false
 	m.outbox++
 	m.inbox[msg.MessageID] = store.InboxDone
@@ -66,38 +71,46 @@ func (m *MemoryProcessor) ChunksNeedingEmbed(_ context.Context, docID int64) ([]
 	var need []chunk.Chunk
 	emb := m.embeds[docID]
 	for _, c := range m.chunks[docID] {
-		if _, ok := emb[c.Index]; !ok {
+		if _, ok := emb[c.ID]; !ok {
 			need = append(need, c)
 		}
 	}
 	return need, nil
 }
 
-func (m *MemoryProcessor) WriteEmbeddings(_ context.Context, docID int64, vectors map[int][]float32) error {
+func (m *MemoryProcessor) WriteEmbeddings(_ context.Context, docID int64, vectors map[int64][]float32) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.embeds[docID] == nil {
-		m.embeds[docID] = make(map[int][]float32)
+		m.embeds[docID] = make(map[int64][]float32)
 	}
-	for idx, v := range vectors {
+	current := make(map[int64]bool, len(m.chunks[docID]))
+	for _, c := range m.chunks[docID] {
+		current[c.ID] = true
+	}
+	for id := range vectors {
+		if !current[id] {
+			return fmt.Errorf("stale chunk %d for document %d", id, docID)
+		}
+	}
+	for id, v := range vectors {
 		cp := make([]float32, len(v))
 		copy(cp, v)
-		m.embeds[docID][idx] = cp
+		m.embeds[docID][id] = cp
 	}
 	return nil
 }
 
-func (m *MemoryProcessor) MarkDocumentDone(_ context.Context, docID int64) error {
+func (m *MemoryProcessor) CompleteDocument(_ context.Context, docID int64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if len(m.chunks[docID]) == 0 || len(m.embeds[docID]) != len(m.chunks[docID]) {
+		return fmt.Errorf("document %d has incomplete embeddings", docID)
+	}
+	if !m.doneDoc[docID] {
+		m.pub++
+	}
 	m.doneDoc[docID] = true
-	return nil
-}
-
-func (m *MemoryProcessor) MarkDocChunkedPublished(_ context.Context, _ int64) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.pub++
 	return nil
 }
 

@@ -35,7 +35,7 @@ class ChatCommandServiceHistoryTest {
 
     @BeforeEach
     void setUp() {
-        svc = new ChatCommandService(sessionRepo, messageRepo, agentService, null, new ObjectMapper(), 120);
+        svc = new ChatCommandService(sessionRepo, messageRepo, agentService, null, new ObjectMapper(), 120, org.mockito.Mockito.mock(java.util.concurrent.ScheduledExecutorService.class));
         when(messageRepo.save(any(MessageEntity.class))).thenAnswer(inv -> {
             MessageEntity m = inv.getArgument(0);
             m.setId((long) stored.size() + 1);
