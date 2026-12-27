@@ -2,6 +2,7 @@ package com.agentplatform.admin.service;
 
 import com.agentplatform.admin.dto.ChatRequest;
 import com.agentplatform.admin.grpc.AgentEvent;
+import com.agentplatform.admin.security.SessionAccess;
 import com.agentplatform.admin.service.chat.ChatCommandService;
 import com.agentplatform.admin.service.chat.ChatCommandService.ChatCommandException;
 import com.agentplatform.admin.service.chat.ChatCommandService.PreparedChat;
@@ -61,7 +62,9 @@ public class ChatBridgeService {
             sseRelay.completeWithError(emitter, "OVERLOADED", "chat in-flight limit reached");
             return emitter;
         }
-        String authUserId = currentUserId(req.getUserId());
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        String authUserId = SessionAccess.userId(authentication);
+        boolean admin = SessionAccess.isAdmin(authentication);
         Context.CancellableContext cancellableContext = Context.current().withCancellation();
         AtomicBoolean released = new AtomicBoolean(false);
         Runnable releaseGate = () -> {
@@ -85,7 +88,7 @@ public class ChatBridgeService {
         });
 
         try {
-            chatExecutor.execute(() -> prepareAndStream(req, authUserId, emitter, cancellableContext, releaseGate));
+            chatExecutor.execute(() -> prepareAndStream(req, authUserId, admin, emitter, cancellableContext, releaseGate));
         } catch (RejectedExecutionException ex) {
             cancellableContext.cancel(ex);
             releaseGate.run();
@@ -96,6 +99,7 @@ public class ChatBridgeService {
 
     private void prepareAndStream(ChatRequest req,
                                   String authUserId,
+                                  boolean admin,
                                   SseEmitter emitter,
                                   Context.CancellableContext cancellableContext,
                                   Runnable releaseGate) {
@@ -109,7 +113,7 @@ public class ChatBridgeService {
             }
         };
         try {
-            SessionLease lease = commandService.acquireSession(req, () -> {
+            SessionLease lease = commandService.acquireSession(req, authUserId, admin, () -> {
                 try {
                     sseRelay.completeWithError(emitter, "SESSION_LOCK_LOST", "会话锁已失效，请稍后重试");
                 } finally {
@@ -221,15 +225,6 @@ public class ChatBridgeService {
             log.warn("chat_async_task_rejected_running_inline");
             task.run();
         }
-    }
-
-    private static String currentUserId(String fallback) {
-        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        if (auth != null && auth.isAuthenticated() && auth.getName() != null
-                && !auth.getName().isBlank() && !"anonymousUser".equals(auth.getName())) {
-            return auth.getName();
-        }
-        return fallback;
     }
 
     int availableInFlightPermits() {

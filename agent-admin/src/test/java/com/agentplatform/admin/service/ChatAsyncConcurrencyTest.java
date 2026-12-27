@@ -22,6 +22,7 @@ import java.util.function.Consumer;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.*;
 
 /**
@@ -41,7 +42,7 @@ class ChatAsyncConcurrencyTest {
             int count = 200;
             ChatBridgeService bridge = new ChatBridgeService(cmd, grpc, relay, tinyPool, 250);
 
-            when(cmd.acquireSession(any(), any())).thenAnswer(inv -> mock(ChatCommandService.SessionLease.class));
+            when(cmd.acquireSession(any(), any(), anyBoolean(), any())).thenAnswer(inv -> mock(ChatCommandService.SessionLease.class));
             when(cmd.prepare(any(), any(), any())).thenAnswer(inv -> {
                 String sid = "s-" + System.nanoTime();
                 return new PreparedChat(sid, "lock:" + sid, "tok", "trace", false, AgentRequest.getDefaultInstance());

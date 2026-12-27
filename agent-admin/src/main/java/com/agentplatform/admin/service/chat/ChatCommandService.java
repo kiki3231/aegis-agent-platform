@@ -11,6 +11,8 @@ import com.agentplatform.admin.grpc.HistoryMessage;
 import com.agentplatform.admin.grpc.WorkerRef;
 import com.agentplatform.admin.repository.MessageRepository;
 import com.agentplatform.admin.repository.SessionRepository;
+import com.agentplatform.admin.security.SessionAccess;
+import java.util.Objects;
 import com.agentplatform.admin.service.AgentService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -75,11 +77,12 @@ public class ChatCommandService {
         this.lockScheduler = lockScheduler;
     }
 
-    public SessionLease acquireSession(ChatRequest req, Runnable onLost) {
+    public SessionLease acquireSession(ChatRequest req, String userId, boolean admin, Runnable onLost) {
         String sessionId = req.getSessionId();
         if (sessionId == null || sessionId.isBlank()) {
             sessionId = compactUuid();
         }
+        verifyExistingSession(sessionId, req.getAgentId(), userId, admin);
         String lockKey = "session:lock:" + sessionId;
         String lockToken = compactUuid();
 
@@ -91,7 +94,7 @@ public class ChatCommandService {
             throw new ChatCommandException("SESSION_BUSY", "会话忙，请稍后再试（同 session 并发消息被串行化）");
         }
 
-        SessionLease lease = new SessionLease(sessionId, lockKey, lockToken, onLost);
+        SessionLease lease = new SessionLease(sessionId, lockKey, lockToken, admin, onLost);
         try {
             lease.start();
             return lease;
@@ -108,7 +111,7 @@ public class ChatCommandService {
             lease.checkActive();
             AgentVersionEntity version = agentService.getPublishedVersion(req.getAgentId());
             lease.checkActive();
-            ensureSession(sessionId, req, version, userId);
+            ensureSession(sessionId, req, version, userId, lease.admin);
             lease.checkActive();
             if (!isResume) {
                 saveMessage(sessionId, "user", req.getMessage(), null, null, null);
@@ -186,15 +189,17 @@ public class ChatCommandService {
         private final String key;
         private final String token;
         private final Runnable onLost;
+        private final boolean admin;
         private final AtomicBoolean closed = new AtomicBoolean();
         private final AtomicBoolean unlocked = new AtomicBoolean();
         private volatile ScheduledFuture<?> renewal;
 
-        private SessionLease(String sessionId, String key, String token, Runnable onLost) {
+        private SessionLease(String sessionId, String key, String token, boolean admin, Runnable onLost) {
             this.sessionId = sessionId;
             this.key = key;
             this.token = token;
             this.onLost = onLost;
+            this.admin = admin;
         }
 
         private void start() {
@@ -248,10 +253,21 @@ public class ChatCommandService {
         }
     }
 
-    private void ensureSession(String sessionId, ChatRequest req, AgentVersionEntity version, String userId) {
-        if (sessionRepo.existsById(sessionId)) {
-            return;
+    private boolean verifyExistingSession(String sessionId, Long agentId, String userId, boolean admin) {
+        var existing = sessionRepo.findById(sessionId);
+        if (existing.isEmpty()) return false;
+        SessionEntity session = existing.get();
+        if (!SessionAccess.mayAccess(session, userId, admin)) {
+            throw new ChatCommandException("FORBIDDEN", "无权访问该会话");
         }
+        if (!Objects.equals(session.getAgentId(), agentId)) {
+            throw new ChatCommandException("REQUEST_CONFLICT", "会话已绑定其他 Agent，请创建新会话");
+        }
+        return true;
+    }
+
+    private void ensureSession(String sessionId, ChatRequest req, AgentVersionEntity version, String userId, boolean admin) {
+        if (verifyExistingSession(sessionId, req.getAgentId(), userId, admin)) return;
         SessionEntity s = new SessionEntity();
         s.setId(sessionId);
         s.setAgentId(req.getAgentId());

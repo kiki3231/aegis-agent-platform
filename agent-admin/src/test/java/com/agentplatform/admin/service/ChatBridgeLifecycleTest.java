@@ -15,6 +15,7 @@ import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
@@ -78,7 +79,7 @@ class ChatBridgeLifecycleTest {
     }
 
     private void prepare(boolean resume) {
-        when(commands.acquireSession(any(), any())).thenReturn(lease);
+        when(commands.acquireSession(any(), any(), anyBoolean(), any())).thenReturn(lease);
         when(commands.prepare(any(), any(), any())).thenReturn(new ChatCommandService.PreparedChat(
                 "session-1", "lock", "token", "trace", resume, AgentRequest.getDefaultInstance()));
     }

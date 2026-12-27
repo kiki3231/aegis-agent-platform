@@ -44,7 +44,6 @@ class ChatSessionAuthorizationTest {
         session.setAgentId(1L);
         session.setAgentVersion(1);
         session.setUserId("alice");
-        when(sessions.existsById("owned-session")).thenReturn(true);
         when(sessions.findById("owned-session")).thenReturn(Optional.of(session));
         StringRedisTemplate redis = mock(StringRedisTemplate.class);
         ValueOperations<String, String> values = mock(ValueOperations.class);
