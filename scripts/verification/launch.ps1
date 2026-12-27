@@ -79,7 +79,9 @@ try {
     $sourceAfter = (Get-Content -LiteralPath (Join-Path $evidence 'source-status-after.log') -Raw).Trim()
     [pscustomobject]@{ commit=$sha; created_at=(Get-Date).ToUniversalTime().ToString('o'); source=[pscustomobject]@{ status_before=$sourceBefore; status_after=$sourceAfter; clean_before=[string]::IsNullOrWhiteSpace($sourceBefore); clean_after=[string]::IsNullOrWhiteSpace($sourceAfter) }; checks=$checks.ToArray(); binaries=@(Get-ChildItem $binaries -File | Where-Object Name -ne 'manifest.json' | ForEach-Object { [pscustomobject]@{ name=$_.Name; sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash } }) } |
         ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $binaries 'manifest.json') -Encoding utf8
-    Invoke-StackBuildCheck 'stack-launch' '.' 'python' @((Join-Path $PSScriptRoot 'stack.py'),'launch','--state',(Join-Path $evidence 'state.json'),'--binaries',$binaries) 360
+    # Leave room for every bounded capture and cleanup command after a startup
+    # timeout. Terminating Python during recovery could orphan owned resources.
+    Invoke-StackBuildCheck 'stack-launch' '.' 'python' @((Join-Path $PSScriptRoot 'stack.py'),'launch','--state',(Join-Path $evidence 'state.json'),'--binaries',$binaries) 3600
     Get-Content -LiteralPath (Join-Path $evidence 'state.json') -Raw | Write-Output
 } finally {
     foreach ($name in $previousEnvironment.Keys) { [Environment]::SetEnvironmentVariable($name,$previousEnvironment[$name]) }
