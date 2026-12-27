@@ -8,7 +8,6 @@ import pathlib
 import socket
 import subprocess
 import sys
-import time
 import urllib.request
 import uuid
 
@@ -186,6 +185,8 @@ def resolve_ports(state):
 
 def doctor(state, state_path):
     observations = {"at": now(), "id": state["id"], "commit": state["commit"], "containers": {}, "health": {}}
+    network = inspect_owned(state["network"], state["id"], kind="network")
+    observations["network"] = {"id": network["Id"], "name": network["Name"]}
     for service, name in state["containers"].items():
         details = inspect_owned(name, state["id"])
         status = details["State"]
@@ -240,20 +241,21 @@ def cleanup(state, state_path):
     # cause partial deletion when any extant resource has a different label.
     owned = []
     for name in state["containers"].values():
-        if inspect_owned(name, state["id"], missing_ok=True) is not None:
-            owned.append(name)
+        details = inspect_owned(name, state["id"], missing_ok=True)
+        if details is not None:
+            owned.append(details["Id"])
     network = inspect_owned(state["network"], state["id"], kind="network", missing_ok=True)
     errors = []
-    for name in reversed(owned):
+    for identifier in reversed(owned):
         try:
-            inspect_owned(name, state["id"])
-            run("docker", "container", "rm", "--force", "--volumes", name, timeout=60)
+            inspect_owned(identifier, state["id"])
+            run("docker", "container", "rm", "--force", "--volumes", identifier, timeout=60)
         except Exception as error:
             errors.append(str(error))
     if network is not None:
         try:
-            inspect_owned(state["network"], state["id"], kind="network")
-            run("docker", "network", "rm", state["network"], timeout=30)
+            inspect_owned(network["Id"], state["id"], kind="network")
+            run("docker", "network", "rm", network["Id"], timeout=30)
         except Exception as error:
             errors.append(str(error))
     state["phase"] = "cleanup_failed" if errors else "cleaned"
