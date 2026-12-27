@@ -21,7 +21,10 @@ function Invoke-FakeDocker {
     } elseif (($arguments -contains "-tAc") -and $arguments[-1] -like "*FROM agent_runs*") {
         if ($arguments[-1] -like "SELECT id*") { Write-Output "seed-run" } else {
             $global:AegisDrillRunStatusCalls++
-            if ($global:AegisDrillRunStatusCalls -eq 1) { Write-Output "RUNNING" } else { Write-Output "SUCCEEDED" }
+            if ($global:AegisDrillRunStatusCalls -eq 1) { Write-Output "RUNNING" } else {
+                if ($global:AegisDrillSlowRecovery) { [System.Threading.Thread]::Sleep(20) }
+                Write-Output "SUCCEEDED"
+            }
         }
     } elseif ($arguments[0] -eq "stats") {
         Write-Output "0.01%|20MiB / 1GiB"
@@ -111,6 +114,9 @@ try {
     Remove-Item Alias:Invoke-WebRequest
     $global:AegisDrillFailStop = $false
     Assert-DrillOutcome "kill-owner-rto.ps1" @{} $false $true
+    $global:AegisDrillSlowRecovery = $true
+    Assert-DrillOutcome "kill-owner-rto.ps1" @{ ThresholdSec = 0.01 } $true $true
+    $global:AegisDrillSlowRecovery = $false
     Remove-Item Alias:Start-Sleep
     $global:AegisDrillMissingMetrics = $true
     $global:AegisDrillFailLoad = $false
@@ -135,4 +141,5 @@ try {
     Remove-Variable -Name AegisDrillMissingMetrics, AegisDrillFailLoad -Scope Global -ErrorAction SilentlyContinue
     Remove-Variable -Name AegisDrillNotReady, AegisDrillFailStop, AegisDrillRunStatusCalls -Scope Global -ErrorAction SilentlyContinue
     Remove-Variable -Name AegisDrillStartCalls -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable -Name AegisDrillSlowRecovery -Scope Global -ErrorAction SilentlyContinue
 }
