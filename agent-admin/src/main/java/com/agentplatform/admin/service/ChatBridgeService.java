@@ -184,10 +184,9 @@ public class ChatBridgeService {
                 persist,
                 answer -> persistChain.get().whenCompleteAsync((ignored, ex) -> {
                     try {
+                        boolean completed = commandService.saveCompletedAssistant(prepared, answer);
                         if (!cancellableContext.isCancelled()) {
-                            if (!prepared.resume()) {
-                                commandService.saveAssistant(persistSessionId, answer, persistTraceId);
-                            }
+                            if (completed) sseRelay.sendStreamComplete(emitter);
                             emitter.complete();
                         }
                     } catch (Exception e) {
@@ -197,15 +196,21 @@ public class ChatBridgeService {
                         cleanupAll.run();
                     }
                 }, this::dispatchAsync),
-                err -> {
+                err -> persistChain.get().whenCompleteAsync((ignored, ex) -> {
                     try {
-                        if (!cancellableContext.isCancelled()) {
-                            sseRelay.completeWithError(emitter, "INTERNAL", err.getMessage());
-                        }
+                        commandService.saveCompletedAssistant(prepared, null);
+                    } catch (Exception e) {
+                        log.error("chat_reconcile_failed session={} err={}", persistSessionId, e.toString());
                     } finally {
-                        cleanupAll.run();
+                        try {
+                            if (!cancellableContext.isCancelled()) {
+                                sseRelay.completeWithError(emitter, "INTERNAL", err.getMessage());
+                            }
+                        } finally {
+                            cleanupAll.run();
+                        }
                     }
-                }
+                }, this::dispatchAsync)
             );
         } catch (Exception e) {
             try {

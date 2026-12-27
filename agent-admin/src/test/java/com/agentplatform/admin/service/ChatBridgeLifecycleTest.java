@@ -48,6 +48,7 @@ class ChatBridgeLifecycleTest {
         bridge.chat(request());
 
         verify(commands, never()).saveAssistant(anyString(), anyString(), anyString());
+        verify(commands).saveCompletedAssistant(any(), eq("answer"));
         verify(lease, atLeastOnce()).close();
         assertEquals(1, bridge.availableInFlightPermits());
     }
@@ -60,7 +61,7 @@ class ChatBridgeLifecycleTest {
 
         bridge.chat(request());
 
-        verify(commands).saveAssistant("session-1", "answer", "trace");
+        verify(commands).saveCompletedAssistant(any(), eq("answer"));
         verify(lease, atLeastOnce()).close();
         assertEquals(1, bridge.availableInFlightPermits());
     }
@@ -76,6 +77,27 @@ class ChatBridgeLifecycleTest {
 
         verify(lease, atLeastOnce()).close();
         assertEquals(1, bridge.availableInFlightPermits());
+    }
+
+    @Test
+    void authoritativeTerminalCompletionAnnouncesTransportEnd() throws Exception {
+        prepare(true);
+        completeFromEngine();
+        when(commands.saveCompletedAssistant(any(), eq("answer"))).thenReturn(true);
+
+        bridge(new DirectExecutor(false)).chat(request());
+
+        verify(relay).sendStreamComplete(any());
+    }
+
+    @Test
+    void unprovenCompletionDoesNotAnnounceTransportEnd() throws Exception {
+        prepare(true);
+        completeFromEngine();
+
+        bridge(new DirectExecutor(false)).chat(request());
+
+        verify(relay, never()).sendStreamComplete(any());
     }
 
     private void prepare(boolean resume) {

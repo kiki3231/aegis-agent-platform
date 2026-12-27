@@ -321,9 +321,13 @@ export const api = {
     const dispatch = (line: string) => {
       if (line === '') {
         if (eventData.length > 0) {
-          const type = normalizeEventType(eventName);
-          if (type === 'done' || type === 'error') sawTerminal = true;
-          opts.onEvent({ type, seq: eventId, raw: eventData.join('\n') });
+          if (eventName === 'stream_complete') {
+            sawTerminal = true;
+          } else {
+            const type = normalizeEventType(eventName);
+            if (type === 'done' || type === 'error') sawTerminal = true;
+            opts.onEvent({ type, seq: eventId, raw: eventData.join('\n') });
+          }
         }
         eventName = 'unknown';
         eventId = undefined;

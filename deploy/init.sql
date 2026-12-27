@@ -81,9 +81,12 @@ CREATE TABLE IF NOT EXISTS messages (
     tool_results  JSONB,
     token_usage   JSONB,
     trace_id      VARCHAR(64),
+    completion_key VARCHAR(192),
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_completion
+    ON messages(session_id, completion_key) WHERE completion_key IS NOT NULL;
 
 -- ============ 知识库与 RAG ============
 
