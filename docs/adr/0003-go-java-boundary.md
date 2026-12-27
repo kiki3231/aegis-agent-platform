@@ -31,8 +31,8 @@
 | Agent 配置 | `AgentService`、`AgentController`；发布冻结定义/Worker/工具快照 | 仅消费 gRPC 下发的 `AgentDefinition` / Workers |
 | 工具目录 | `ToolRegistryService` / `McpServerService` + `OutboxPublisher` | `internal/tool/etcdstore` watch；`internal/tool/mcp` Attach |
 | 租约 | Admin session 锁（Redis，fail-closed） | `internal/lease` run owner + fencing |
-| 运行持久化 | 不写 `run_events` / checkpoint | `internal/runstore`、`internal/toolinv` |
-| 恢复 | SSE `Last-Event-ID` → `resumeFromSeq` | `internal/recovery` + checkpoint 续跑 |
+| 运行持久化 | 不写运行状态、`run_events` 或 checkpoint，只读成功运行与顶层 DONE 以幂等补齐 `messages` | `internal/runstore`、`internal/toolinv` |
+| 恢复 | SSE `Last-Event-ID` → `resumeFromSeq`，按权威运行身份物化最终回答 | `internal/recovery` + checkpoint 续跑 |
 | 观测 | Actuator；OTel 客户端侧 | `internal/otelx`、`internal/metrics`；`/readyz` 依赖 lease Ping |
 
 ### 禁止跨越
@@ -68,6 +68,6 @@
 
 ### 验证锚点
 
-- ChatBridge 拆分：`docs/reports/stage-2-baseline.md`  
-- JWT/RBAC 与可选 TLS：`docs/reports/stage-4-baseline.md`  
-- 架构图：`docs/architecture/overview.md`
+- Chat 编排与权限验证见 [本轮诊断和证据](../reviews/admin-console-contracts-20261227.md)
+- 可选 TLS 见 [证书接线说明](../../deploy/certs/README.md)
+- 架构图见 [系统架构总览](../architecture/overview.md)

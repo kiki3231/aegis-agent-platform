@@ -1,7 +1,7 @@
 # 系统架构总览
 
 **范围：** Compose / 本机双 Engine + Envoy 拓扑下的逻辑架构。  
-**证据锚点：** 阶段 0–8 baseline；`deploy/docker-compose.yml`；`docs/reports/stage-8-baseline.md`。  
+部署配置见 [docker-compose.yml](../../deploy/docker-compose.yml)，本轮契约验证见 [诊断和证据](../reviews/admin-console-contracts-20261227.md)。
 **不可宣称：** 托管云生产 SLA、exactly-once、未实测的 30s RTO。
 
 ## 分层组件图
@@ -62,6 +62,7 @@ ReAct --> Tools
 ReAct --> Del
 
 Admin --> PG
+Admin --> Kafka
 Outbox --> Etcd
 EA --> PG
 EB --> PG
@@ -108,6 +109,8 @@ end note
 | **Kafka + ingest** | 知识库异步入库（Compose 服务 `ingest`，`:9093/healthz`） | 故障不得拖垮核心 Chat；PDF/Word 未做 |
 | **Envoy** | 双 Engine gRPC LB（本机 Compose） | 默认明文；无 TLS 终结 / CA 轮换 |
 
+Admin 与 Engine 使用共享 PostgreSQL。Engine 写入运行状态、事件、检查点和工具审计，Admin 只读成功运行及其顶层 DONE，用于将最终回答幂等物化到自身的 `messages`。该读取不授予 Admin 运行状态写入职责，所需表权限和升级限制见 [007 迁移说明](../runbooks/message-completions-upgrade.md)。
+
 ## 部署视图（本机验证拓扑）
 
 ```plantuml
@@ -121,6 +124,8 @@ node "Docker Compose 主机" {
   database "postgres :5433" as P
   database "redis" as R
   database "etcd" as T
+  queue "Kafka" as K
+  node "ingest :9093" as I
 }
 
 cloud "LLM Provider\n(或 Mock)" as LLM
@@ -131,6 +136,11 @@ cloud "LLM Provider\n(或 Mock)" as LLM
 CL --> J : HTTP + SSE
 CL --> E : gRPC (loadtest 可直打 LB)
 J --> E
+J --> P
+J --> R
+J --> K
+K --> I
+I --> P
 E --> A
 E --> B
 A --> P

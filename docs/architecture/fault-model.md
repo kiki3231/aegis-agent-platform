@@ -88,4 +88,4 @@ endif
 5. **托管云** K8s RTO/RPO SLA  
 6. **exactly-once** 端到端语义  
 
-各项证据的原始记录见 [`docs/drills/`](../drills/)、[`docs/loadtest/`](../loadtest/) 与 [`docs/reports/`](../reports/)。
+演练和压测入口见 [故障演练](../drills/) 与 [压测指南](../loadtest/)，本轮自动化契约验证的源码和日志路径见 [Admin 与 Console 诊断](../reviews/admin-console-contracts-20261227.md)。
