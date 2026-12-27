@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"sync/atomic"
+	"sync"
 	"time"
 
 	agentrt "github.com/agent-platform/agent-engine/internal/agent"
@@ -72,8 +72,7 @@ func (r *Resumer) Resume(ctx context.Context, run *runstore.Run, leaseHandle lea
 		metrics.RecoveryResumed.WithLabelValues("error").Inc()
 		return err
 	}
-	var seq atomic.Int64
-	seq.Store(latest.LastEventSeq)
+	seq := latest.LastEventSeq
 
 	checkpointSink := planner.CheckpointSinkFunc(func(c context.Context, kind string, payload []byte) error {
 		if err := r.Leases.Assert(c, leaseHandle); err != nil {
@@ -84,30 +83,12 @@ func (r *Resumer) Resume(ctx context.Context, run *runstore.Run, leaseHandle lea
 	})
 
 	// 批量落库缓冲：恢复路径无实时客户端，将连续 TOKEN 合并为单事务批量写入，降低 PG 写放大
-	var pendingMu struct {
-		events []runstore.Event
-	}
-	flushPending := func(c context.Context) error {
-		if len(pendingMu.events) == 0 {
-			return nil
-		}
-		if err := r.Leases.Assert(c, leaseHandle); err != nil {
-			return err
-		}
-		if err := r.Runs.AppendEventsBatch(c, pendingMu.events); err != nil {
-			if errors.Is(err, runstore.ErrFenced) {
-				return lease.ErrFenced
-			}
-			metrics.EventPersistFailed.Inc()
-			slog.Error("recovery_event_persist_failed", "run_id", run.ID, "batch_size", len(pendingMu.events), "err", err)
-			return err
-		}
-		pendingMu.events = pendingMu.events[:0]
-		return nil
-	}
-
+	var emitMu sync.Mutex
+	pending := make([]runstore.Event, 0, 32)
 	emitter := planner.EmitterFunc(func(c context.Context, e planner.Event) error {
-		n := seq.Add(1)
+		emitMu.Lock()
+		defer emitMu.Unlock()
+		seq++
 		rs := runstatus.Running
 		switch e.Type {
 		case planner.EventDone:
@@ -117,18 +98,30 @@ func (r *Resumer) Resume(ctx context.Context, run *runstore.Run, leaseHandle lea
 		case planner.EventConfirmRequest:
 			rs = runstatus.WaitingConfirm
 		}
-		pendingMu.events = append(pendingMu.events, runstore.Event{
+		pending = append(pending, runstore.Event{
 			RunID:        run.ID,
-			EventSeq:     n,
+			EventSeq:     seq,
 			EventType:    string(e.Type),
 			Data:         e.Data,
 			AgentName:    e.AgentName,
 			RunStatus:    rs,
 			FencingToken: leaseHandle.Token,
 		})
-		if e.Type != planner.EventToken || len(pendingMu.events) >= 32 {
-			return flushPending(c)
+		if e.Type == planner.EventToken && len(pending) < 32 {
+			return nil
 		}
+		if err := r.Leases.Assert(c, leaseHandle); err != nil {
+			return err
+		}
+		if err := r.Runs.AppendEventsBatch(c, pending); err != nil {
+			if errors.Is(err, runstore.ErrFenced) {
+				return lease.ErrFenced
+			}
+			metrics.EventPersistFailed.Inc()
+			slog.Error("recovery_event_persist_failed", "run_id", run.ID, "batch_size", len(pending), "err", err)
+			return err
+		}
+		pending = pending[:0]
 		return nil
 	})
 
