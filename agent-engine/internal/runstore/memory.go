@@ -9,7 +9,7 @@ import (
 	"github.com/agent-platform/agent-engine/internal/runstatus"
 )
 
-// MemoryStore 进程内实现，用于单测与 PG 不可用时的降级。
+// MemoryStore 进程内实现，用于单测与显式的无持久化运行。
 type MemoryStore struct {
 	mu          sync.Mutex
 	byID        map[string]*Run
@@ -106,6 +106,9 @@ func (s *MemoryStore) AppendEvent(ctx context.Context, e Event) error {
 }
 
 func (s *MemoryStore) AppendEventsBatch(_ context.Context, events []Event) error {
+	if err := validateEventBatch(events); err != nil {
+		return err
+	}
 	if len(events) == 0 {
 		return nil
 	}
@@ -141,6 +144,7 @@ func (s *MemoryStore) AppendEventsBatch(_ context.Context, events []Event) error
 			continue
 		}
 		existingSeqs[e.EventSeq] = struct{}{}
+		e.Data = append([]byte(nil), e.Data...)
 		e.CreatedAt = now
 		list = append(list, e)
 		if e.EventSeq > r.LastEventSeq {
@@ -164,6 +168,7 @@ func (s *MemoryStore) ListEventsAfter(_ context.Context, runID string, afterSeq 
 	out := make([]Event, 0)
 	for _, e := range s.events[runID] {
 		if e.EventSeq > afterSeq {
+			e.Data = append([]byte(nil), e.Data...)
 			out = append(out, e)
 		}
 	}

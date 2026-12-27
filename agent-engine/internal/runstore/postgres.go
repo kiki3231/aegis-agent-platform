@@ -121,6 +121,9 @@ func (s *PostgresStore) AppendEvent(ctx context.Context, e Event) error {
 // AppendEventsBatch 在单事务 + 单次 fencing 校验 + 单条 UNNEST 批量插入内写入多条事件，
 // 将逐 token 流式的 N 次事务/锁竞争收敛为 1 次。
 func (s *PostgresStore) AppendEventsBatch(ctx context.Context, events []Event) error {
+	if err := validateEventBatch(events); err != nil {
+		return err
+	}
 	if len(events) == 0 {
 		return nil
 	}
