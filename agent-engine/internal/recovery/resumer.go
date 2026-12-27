@@ -21,41 +21,57 @@ type ParseDefinitionFunc func(snapshot []byte) (*agentrt.Definition, error)
 
 // Resumer 在无客户端参与时，凭正式 lease + checkpoint 将 RECOVERING run 跑到终态。
 type Resumer struct {
-	Runs            runstore.Store
+	Runs            runstore.OwnedStore
 	Leases          lease.Manager
 	Runner          *agentrt.Runner
 	ParseDefinition ParseDefinitionFunc
 }
 
-// Resume 假定调用方已持有 leaseHandle，并负责续租与最终 Release。
+// Resume registers a held lease before loading execution state.
+// The caller renews and releases the lease. Scanner uses its existing claim.
 // 事件仅写库（无 stream）；客户端重连凭 resume_from_seq 取回。
 func (r *Resumer) Resume(ctx context.Context, run *runstore.Run, leaseHandle lease.Handle) error {
-	if r == nil || r.Runner == nil || r.Runs == nil || r.ParseDefinition == nil {
+	if r == nil || r.Runner == nil || r.Runs == nil || r.Leases == nil || r.ParseDefinition == nil || run == nil {
 		return errors.New("recovery: resumer not configured")
 	}
+	if err := r.Leases.Assert(ctx, leaseHandle); err != nil {
+		return err
+	}
+	fresh, err := r.Runs.ClaimOwnership(ctx, runstore.Ownership{RunID: run.ID, Token: leaseHandle.Token})
+	if errors.Is(err, runstore.ErrTerminal) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return r.resumeOwned(ctx, fresh, leaseHandle)
+}
+
+func (r *Resumer) resumeOwned(ctx context.Context, run *runstore.Run, leaseHandle lease.Handle) error {
 	if err := r.Leases.Assert(ctx, leaseHandle); err != nil {
 		metrics.RecoveryResumed.WithLabelValues("skipped").Inc()
 		return err
 	}
+	owner := runstore.Ownership{RunID: run.ID, Token: leaseHandle.Token}
 
 	from := run.Status
 	if from != runstatus.Recovering && from != runstatus.Running {
-		if err := r.Runs.UpdateStatus(ctx, run.ID, from, runstatus.Recovering, "", "recovery resume takeover"); err != nil {
-			slog.Warn("recovery_status_to_recovering", "run_id", run.ID, "err", err)
+		if err := r.Runs.UpdateStatusOwned(ctx, owner, from, runstatus.Recovering, "", "recovery resume takeover"); err != nil {
+			return err
 		} else {
 			from = runstatus.Recovering
 		}
 	}
 	if from == runstatus.Recovering {
-		if err := r.Runs.UpdateStatus(ctx, run.ID, runstatus.Recovering, runstatus.Running, "", ""); err != nil {
-			slog.Warn("recovery_status_to_running", "run_id", run.ID, "err", err)
+		if err := r.Runs.UpdateStatusOwned(ctx, owner, runstatus.Recovering, runstatus.Running, "", ""); err != nil {
+			return err
 		}
 	}
 
 	def, err := r.ParseDefinition(run.DefinitionSnapshot)
 	if err != nil {
 		metrics.RecoveryResumed.WithLabelValues("error").Inc()
-		_ = r.failRun(ctx, run.ID, "DEFINITION_INVALID", err.Error())
+		_ = r.failRun(ctx, owner, "DEFINITION_INVALID", err.Error())
 		return err
 	}
 
@@ -78,7 +94,10 @@ func (r *Resumer) Resume(ctx context.Context, run *runstore.Run, leaseHandle lea
 		if err := r.Leases.Assert(c, leaseHandle); err != nil {
 			return err
 		}
-		_, err := r.Runs.SaveCheckpoint(c, run.ID, kind, payload)
+		_, err := r.Runs.SaveCheckpointOwned(c, owner, kind, payload)
+		if errors.Is(err, runstore.ErrFenced) {
+			return lease.ErrFenced
+		}
 		return err
 	})
 
@@ -168,13 +187,13 @@ func (r *Resumer) Resume(ctx context.Context, run *runstore.Run, leaseHandle lea
 	return nil
 }
 
-func (r *Resumer) failRun(ctx context.Context, runID, code, msg string) error {
-	latest, err := r.Runs.GetByID(ctx, runID)
+func (r *Resumer) failRun(ctx context.Context, owner runstore.Ownership, code, msg string) error {
+	latest, err := r.Runs.GetByID(ctx, owner.RunID)
 	if err != nil {
 		return err
 	}
 	if runstatus.Terminal(latest.Status) {
 		return nil
 	}
-	return r.Runs.UpdateStatus(ctx, runID, latest.Status, runstatus.Failed, code, msg)
+	return r.Runs.UpdateStatusOwned(ctx, owner, latest.Status, runstatus.Failed, code, msg)
 }

@@ -271,7 +271,7 @@ func (s *PostgresStore) SaveCheckpointOwned(ctx context.Context, owner Ownership
 
 func (s *PostgresStore) saveCheckpoint(ctx context.Context, owner Ownership, kind string, payload []byte) (Checkpoint, error) {
 	runID := owner.RunID
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return Checkpoint{}, err
 	}
