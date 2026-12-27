@@ -115,20 +115,17 @@ public class ChatCommandService {
             lease.checkActive();
             ensureSession(sessionId, req, version, userId, lease.admin);
             lease.checkActive();
-            String traceId = compactUuid();
-            if (!isResume) {
-                saveMessage(sessionId, "user", req.getMessage(), null, null, traceId);
-            }
-
             String requestId = (req.getRequestId() == null || req.getRequestId().isBlank())
                     ? compactUuid()
                     : req.getRequestId();
+            RequestIdentity identity = resolveRequestIdentity(sessionId, req, requestId);
+            String traceId = identity.traceId();
 
             AgentRequest.Builder grpcBuilder = AgentRequest.newBuilder()
                     .setSessionId(sessionId)
                     .setAgentId(String.valueOf(req.getAgentId()))
                     .setAgentVersion(version.getVersion())
-                    .setUserMessage(req.getMessage() != null ? req.getMessage() : "")
+                    .setUserMessage(identity.message())
                     .setTraceId(traceId)
                     .setRequestId(requestId)
                     .setDefinition(toProtoDefinition(version))
@@ -146,6 +143,36 @@ public class ChatCommandService {
             throw e;
         }
     }
+
+    private RequestIdentity resolveRequestIdentity(String sessionId, ChatRequest request, String requestId) {
+        var run = messageRepo.findRunRequestIdentity(requestId);
+        if (run.isPresent()) {
+            try {
+                JsonNode stored = mapper.readTree(run.get());
+                if (!sessionId.equals(stored.path("session_id").asText())
+                        || !String.valueOf(request.getAgentId()).equals(stored.path("agent_id").asText())) {
+                    throw requestConflict();
+                }
+                return new RequestIdentity(stored.path("user_message").asText(""), stored.path("trace_id").asText(""));
+            } catch (java.io.IOException e) {
+                throw new IllegalStateException("invalid persisted request identity", e);
+            }
+        }
+        if (request.getRunId() != null && !request.getRunId().isBlank() && messageRepo.runIdExists(request.getRunId())) {
+            throw new ChatCommandException("REQUEST_CONFLICT", "run_id 已绑定其他请求");
+        }
+        var user = messageRepo.reserveUserRequest(sessionId,
+                request.getMessage() == null ? "" : request.getMessage(), compactUuid(), requestId);
+        if (user.isEmpty()) throw requestConflict();
+        if (!sessionId.equals(user.get().getSessionId())) throw requestConflict();
+        return new RequestIdentity(user.get().getContent(), user.get().getTraceId());
+    }
+
+    private static ChatCommandException requestConflict() {
+        return new ChatCommandException("REQUEST_CONFLICT", "request_id 已绑定其他会话或 Agent");
+    }
+
+    private record RequestIdentity(String message, String traceId) {}
 
     public void saveAssistant(String sessionId, String answer, String traceId) {
         if (answer == null || answer.isBlank()) {

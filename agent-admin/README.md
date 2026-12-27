@@ -30,11 +30,17 @@ Engine 继续独占运行状态机、事件和检查点写入。Admin 的数据�
 
 `messages.completion_key` 是可空的内部字段。相同会话与完成键由数据库唯一索引保护，写入采用 `INSERT ... ON CONFLICT DO NOTHING`。不同请求得到相同文本时会保留各自的回答。在不持久化运行记录的开发模式中，已收到的答案使用请求标识作为完成键。
 
-已有数据库升级需要先排空旧 Admin 实例，依次执行 `data/migrations/007_message_completions.sql` 和 `008_tool_event_materialization.sql`，随后启动新实例。三份初始化脚本已同步新字段与索引。迁移可以重复执行，并按无歧义的会话与原始 trace 关联回填一条已有最终回答，保留历史行及已有重复数据。旧恢复路径生成的随机 trace 无法可靠关联原运行，这类历史行保持空完成键。旧 Admin 实例继续写入空完成键时无法获得新索引的去重保护，因此本次升级不支持以混跑旧实例的方式获得完整幂等保证。
+已有数据库升级需要先排空旧 Admin 实例，依次执行 `data/migrations/007_message_completions.sql`、`008_tool_event_materialization.sql` 和 `009_user_request_identity.sql`，随后启动新实例。三份初始化脚本已同步新字段与索引。迁移可以重复执行，并按无歧义的会话与原始 trace 关联回填一条已有最终回答，保留历史行及已有重复数据。旧恢复路径生成的随机 trace 无法可靠关联原运行，这类历史行保持空完成键。旧 Admin 实例继续写入空身份键时无法获得新索引的去重保护，因此本次升级不支持以混跑旧实例的方式获得完整幂等保证。
 
 升级步骤和回退边界见 [迁移说明](../docs/runbooks/message-completions-upgrade.md)。工具事件复用内部完成键，按 `event:<run_id>:<event_seq>` 原子去重，普通流与恢复流统一写入。权威成功运行物化最终回答前，会按序补齐全部顶层工具调用和结果，防止下一轮历史出现缺失结果的工具调用。历史构建按原始问题的 trace 或已物化运行的最早记录定位轮次，再按事件序号排列，迟到补偿不会排到最终答案之后。
 
 旧库在 007 后还需执行 `008_tool_event_materialization.sql`，按相同会话、原始 trace、事件类型和 call ID 回填无歧义的旧工具事件。原始行、已有重复和无法关联的旧 trace 均保留。旧用户消息没有 trace 且整轮从未保存任何输出时，无法可靠推断该运行属于哪条旧问题，迁移不会猜测或改写归属。
+
+009 新增可空 `messages.request_key VARCHAR(128)` 及仅覆盖用户消息的全局部分唯一索引，与 Engine 全局 `request_id` 对齐。会话授权和 Agent 绑定先行，同一请求的首次用户原文与 trace 原子保留，cutoff 为 0 或正数的重试均复用，不会再次追加用户轮次。已存在旧运行时沿用其原文和 trace，不猜测或改写未知旧用户行。迁移仅为 session 和 trace 无歧义对应的旧用户行回填 request_key，重复与未知行保持原样。
+
+显式 runId 已存在且 request_id 尚未绑定运行时，在写用户消息前返回 `REQUEST_CONFLICT`。同 request_id 已有合法运行时继续按 request_id 的 first-wins 语义处理，保留转发的 runId 字段，由 Engine 使用该 request_id 的权威运行，不因传入另一个 runId 追加用户行或替换原文。
+
+`ChatRequestIdentityPostgresIT` 验证首帧丢失后的零序号重试、失败后重试、六路无运行首入、跨会话竞争与跨 Agent 拒绝、相同文本不同请求、128 字符请求键、后续 history，以及 007–009 旧表迁移重复执行。未携带 session 的首次请求重试无法推断原会话，服务端不会凭 request_id 跨会话恢复。
 
 `ChatTranscriptPostgresIT` 在独立 schema 中验证首次恢复、重复请求、六路并发恢复、相同文本的不同请求、续传位置等于或超过 DONE、DONE 后断连、传输错误补齐、成功状态与身份约束，以及 007/008 迁移重复执行。工具历史测试同时验证原 call 配对恢复 result、多轮顺序、同 call ID 跨 run、Worker 排除和全量漏收后的轮次定位。
 
