@@ -109,6 +109,43 @@ test('registerTool rejects schema values that are not JSON objects before sendin
   assert.equal(fetchMock.mock.callCount(), 0);
 });
 
+test('uploadDocument retains the pending document identity from a failed response', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => new Response('{}', {
+    status: 503, headers: { 'X-Document-External-Id': 'document+%2B+A', 'X-Document-Id': '19' },
+  }));
+  await assert.rejects(api.uploadDocument('test-token', 1, { title: 'retry', content: '# markdown' }), (error) => {
+    assert.equal(error.status, 503);
+    assert.equal(error.documentExternalId, 'document + A');
+    return true;
+  });
+});
+
+test('uploadDocument creates a stable retry identity before a network failure', async (t) => {
+  let sent;
+  t.mock.method(globalThis, 'fetch', async (_path, init) => {
+    sent = JSON.parse(init.body);
+    throw new TypeError('network disconnected');
+  });
+  await assert.rejects(api.uploadDocument('test-token', 1, { title: 'retry', content: '# markdown' }), (error) => {
+    assert.match(sent.externalId, /^[0-9a-f]{32}$/);
+    assert.equal(error.documentExternalId, sent.externalId);
+    return true;
+  });
+});
+
+test('uploadDocument preserves the callers document identity across a failed retry', async (t) => {
+  const payload = { title: 'retry', content: '# markdown', externalId: '  existing-document  ' };
+  t.mock.method(globalThis, 'fetch', async (_path, init) => {
+    assert.equal(JSON.parse(init.body).externalId, 'existing-document');
+    return new Response('{}', { status: 503, headers: { 'X-Document-External-Id': '%invalid' } });
+  });
+  await assert.rejects(api.uploadDocument('test-token', 1, payload), (error) => {
+    assert.equal(error.documentExternalId, 'existing-document');
+    return true;
+  });
+  assert.equal(payload.externalId, '  existing-document  ');
+});
+
 test('loadAuth rejects malformed persisted sessions before rendering role-dependent pages', (t) => {
   let raw;
   const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');

@@ -72,7 +72,7 @@ public class ChatSseRelay {
     }
 
     public String extractFinalAnswer(AgentEvent event) {
-        if (event.getType() != AgentEvent.EventType.DONE) {
+        if (event.getType() != AgentEvent.EventType.DONE || !event.getAgentName().isEmpty()) {
             return null;
         }
         try {

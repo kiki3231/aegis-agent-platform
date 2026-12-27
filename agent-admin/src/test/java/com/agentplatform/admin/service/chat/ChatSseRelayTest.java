@@ -43,6 +43,13 @@ class ChatSseRelayTest {
     }
 
     @Test
+    void extractFinalAnswerIgnoresWorkerDone() {
+        AgentEvent worker = AgentEvent.newBuilder().setType(AgentEvent.EventType.DONE)
+                .setAgentName("worker-a").setData("{\"final_answer\":\"worker answer\"}").build();
+        assertNull(relay.extractFinalAnswer(worker));
+    }
+
+    @Test
     void extractFinalAnswerToleratesMalformedJson() {
         AgentEvent done = AgentEvent.newBuilder()
                 .setType(AgentEvent.EventType.DONE)

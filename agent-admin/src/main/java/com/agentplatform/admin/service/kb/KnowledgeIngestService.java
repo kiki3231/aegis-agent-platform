@@ -11,6 +11,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpHeaders;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
@@ -19,6 +20,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 
 @Service
 public class KnowledgeIngestService {
@@ -118,8 +121,7 @@ public class KnowledgeIngestService {
             publisher.publish(kb.getId() + ":" + externalId, payload);
         } catch (Exception e) {
             log.warn("doc_ingest_publish_failed doc_id={} err={}", doc.getId(), e.toString());
-            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
-                    "Kafka 不可用，文档已落库为 pending，请稍后用同一 externalId 重试", e);
+            throw new PendingDocumentException(doc, e);
         }
         log.info("doc_ingest_enqueued kb_id={} doc_id={} message_id={}", kb.getId(), doc.getId(), messageId);
         return toUploadView(doc, messageId);
@@ -167,5 +169,21 @@ public class KnowledgeIngestService {
         out.put("external_id", doc.getExternalId());
         out.put("message_id", messageId);
         return out;
+    }
+
+    private static final class PendingDocumentException extends ResponseStatusException {
+        private final HttpHeaders headers = new HttpHeaders();
+
+        PendingDocumentException(KbDocumentEntity doc, Throwable cause) {
+            super(HttpStatus.SERVICE_UNAVAILABLE,
+                    "Kafka 不可用，文档已落库为 pending，请稍后用同一 externalId 重试", cause);
+            headers.set("X-Document-External-Id", URLEncoder.encode(doc.getExternalId(), StandardCharsets.UTF_8));
+            headers.set("X-Document-Id", String.valueOf(doc.getId()));
+        }
+
+        @Override
+        public HttpHeaders getHeaders() {
+            return headers;
+        }
     }
 }
