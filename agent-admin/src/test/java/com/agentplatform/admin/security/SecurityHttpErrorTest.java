@@ -1,0 +1,89 @@
+package com.agentplatform.admin.security;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
+import org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration;
+import org.springframework.boot.autoconfigure.orm.jpa.HibernateJpaAutoConfiguration;
+import org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration;
+import org.springframework.boot.autoconfigure.data.redis.RedisRepositoriesAutoConfiguration;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Import;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+@SpringBootTest(classes = SecurityHttpErrorTest.Application.class,
+        webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = "agent.security.jwt.secret=verification-only-secret-at-least-32-characters")
+class SecurityHttpErrorTest {
+    @Configuration(proxyBeanMethods = false)
+    @EnableAutoConfiguration(exclude = {DataSourceAutoConfiguration.class, HibernateJpaAutoConfiguration.class,
+            RedisAutoConfiguration.class, RedisRepositoriesAutoConfiguration.class})
+    @Import({SecurityConfig.class, JwtAuthenticationFilter.class, JwtService.class, ErrorEndpoints.class})
+    static class Application {}
+
+    @RestController
+    static class ErrorEndpoints {
+        @GetMapping("/api/v1/agents")
+        String catalog() { return "[]"; }
+
+        @PostMapping("/api/v1/agents")
+        String create() { return "created"; }
+
+        @GetMapping("/api/v1/agents/bad-request")
+        String badRequest() { throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "invalid request"); }
+
+        @GetMapping("/api/v1/agents/not-found")
+        String missing() { throw new ResponseStatusException(HttpStatus.NOT_FOUND, "missing resource"); }
+
+        @GetMapping("/api/v1/agents/failure")
+        String failure() { throw new IllegalStateException("verification failure"); }
+    }
+
+    @LocalServerPort int port;
+    @Autowired JwtService jwt;
+    private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
+
+    private HttpResponse<String> request(String method, String path, PlatformRole role) throws Exception {
+        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+                .timeout(Duration.ofSeconds(10)).header("Accept", "application/json")
+                .method(method, HttpRequest.BodyPublishers.noBody());
+        if (role != null) builder.header("Authorization", "Bearer " + jwt.issueToken("verification", List.of(role)));
+        return client.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    @Test
+    void realJwtViewerWriteReturns403ThroughServletErrorDispatch() throws Exception {
+        assertEquals(200, request("GET", "/api/v1/agents", PlatformRole.VIEWER).statusCode());
+        HttpResponse<String> response = request("POST", "/api/v1/agents", PlatformRole.VIEWER);
+        assertEquals(403, response.statusCode(), response.body());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"bad-request,400", "not-found,404", "failure,500", "unknown-resource,404"})
+    void applicationErrorKeepsItsOriginalStatus(String path, int status) throws Exception {
+        HttpResponse<String> response = request("GET", "/api/v1/agents/" + path, PlatformRole.ADMIN);
+        assertEquals(status, response.statusCode(), response.body());
+    }
+
+    @Test
+    void anonymousRequestsRemainUnauthorizedIncludingDirectErrorPath() throws Exception {
+        assertEquals(401, request("GET", "/api/v1/agents", null).statusCode());
+        assertEquals(401, request("GET", "/error", null).statusCode());
+    }
+}
