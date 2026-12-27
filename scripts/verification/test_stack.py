@@ -109,6 +109,24 @@ class StackContractTests(unittest.TestCase):
             manifest.assert_called_once_with("recorded-binaries", "running-commit")
             inspect.assert_not_called()
 
+    def test_doctor_refreshes_dynamic_ports_before_health_checks(self):
+        state = self.state()
+        state.update({"commit": "running-commit", "binaries": "recorded-binaries", "ports": {"engine_a": 31000}, "urls": {"engine_a": "http://127.0.0.1:31000"}})
+        def refresh(current):
+            current["ports"]["engine_a"] = 32000
+            current["urls"]["engine_a"] = "http://127.0.0.1:32000"
+        manifest = {"binaries": []}
+        network = {"Id": "network-id", "Name": state["network"]}
+        container = {"State": {"Running": False}, "Image": "image", "Config": {"Image": "test"}, "Created": "now"}
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(stack, "binary_manifest", return_value=manifest), mock.patch.object(stack, "inspect_owned", side_effect=[network, container]), mock.patch.object(stack, "resolve_ports", side_effect=refresh) as resolve:
+            path = Path(directory) / "state.json"
+            with self.assertRaisesRegex(RuntimeError, "not healthy"):
+                stack.doctor(state, path)
+            resolve.assert_called_once_with(state)
+            saved = stack.load_state(path)
+            self.assertEqual(saved["ports"]["engine_a"], 32000)
+            self.assertEqual(saved["urls"]["engine_a"], "http://127.0.0.1:32000")
+
     def test_manifest_rejects_commit_mismatch_and_modified_binary(self):
         with tempfile.TemporaryDirectory() as directory:
             binaries = Path(directory)
