@@ -44,6 +44,20 @@ func (s *PostgresStore) CreateOrGet(ctx context.Context, p CreateParams) (*Run, 
 	if p.ID == "" {
 		return nil, false, fmt.Errorf("run id is required")
 	}
+	queryRow := s.pool.QueryRow
+	var tx pgx.Tx
+	if p.InitialCheckpoint != nil {
+		if p.InitialCheckpoint.Kind == "" {
+			return nil, false, fmt.Errorf("initial checkpoint requires a kind")
+		}
+		var err error
+		tx, err = s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+		if err != nil {
+			return nil, false, err
+		}
+		defer tx.Rollback(context.Background())
+		queryRow = tx.QueryRow
+	}
 	const insert = `
 INSERT INTO agent_runs (
   id, request_id, session_id, agent_id, agent_version, status,
@@ -53,16 +67,30 @@ ON CONFLICT (request_id) DO NOTHING
 RETURNING id, request_id, session_id, agent_id, agent_version, status,
   definition_snapshot, definition_hash, user_message, trace_id,
   last_event_seq, fencing_token, error_code, error_message, created_at, updated_at`
-	row := s.pool.QueryRow(ctx, insert,
+	row := queryRow(ctx, insert,
 		p.ID, p.RequestID, p.SessionID, p.AgentID, p.AgentVersion,
 		nullableJSON(p.DefinitionSnapshot), p.DefinitionHash, p.UserMessage, p.TraceID,
 	)
 	r, err := scanRun(row)
 	if err == nil {
+		if tx != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO run_checkpoints(run_id,checkpoint_seq,kind,payload)
+VALUES ($1,1,$2,$3::jsonb)`, r.ID, p.InitialCheckpoint.Kind, string(p.InitialCheckpoint.Payload)); err != nil {
+				return nil, false, err
+			}
+			if err := tx.Commit(ctx); err != nil {
+				return nil, false, err
+			}
+		}
 		return r, true, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, false, err
+	}
+	if tx != nil {
+		if err := tx.Rollback(ctx); err != nil {
+			return nil, false, err
+		}
 	}
 	existing, err := s.GetByRequestID(ctx, p.RequestID)
 	if err != nil {

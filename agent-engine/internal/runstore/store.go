@@ -68,6 +68,9 @@ type CreateParams struct {
 	DefinitionHash     string
 	UserMessage        string
 	TraceID            string
+	// InitialCheckpoint is inserted atomically with a newly created run.
+	// Existing request IDs retain their original checkpoint and inputs.
+	InitialCheckpoint *Checkpoint
 }
 
 // Store 运行持久化接口。

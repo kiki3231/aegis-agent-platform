@@ -176,6 +176,18 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 
 	snap, _ := protojson.Marshal(req.GetDefinition())
 	hash := runstore.HashDefinition(snap)
+	initialMessages := make([]llm.Message, 0, len(req.GetHistory())+2)
+	if def.SystemPrompt != "" {
+		initialMessages = append(initialMessages, llm.Message{Role: "system", Content: def.SystemPrompt})
+	}
+	initialMessages = append(initialMessages, convertHistory(req.GetHistory())...)
+	if req.GetUserMessage() != "" {
+		initialMessages = append(initialMessages, llm.Message{Role: "user", Content: req.GetUserMessage()})
+	}
+	initialPayload, err := json.Marshal(planner.CheckpointPayload{Messages: initialMessages, Iteration: 1})
+	if err != nil {
+		return s.sendError(stream, sessionID, candidateRunID, 0, "REQUEST_INVALID", "初始历史无效: "+err.Error())
+	}
 	run, created, err := s.runs.CreateOrGet(stream.Context(), runstore.CreateParams{
 		ID:                 candidateRunID,
 		RequestID:          requestID,
@@ -186,6 +198,7 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 		DefinitionHash:     hash,
 		UserMessage:        req.GetUserMessage(),
 		TraceID:            req.GetTraceId(),
+		InitialCheckpoint:  &runstore.Checkpoint{Kind: runstore.CheckpointPreLLM, Payload: initialPayload},
 	})
 	if err != nil {
 		return s.sendError(stream, sessionID, candidateRunID, 0, "INTERNAL", "创建 run 失败: "+err.Error())

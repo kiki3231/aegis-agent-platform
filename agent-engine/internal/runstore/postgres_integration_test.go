@@ -71,6 +71,7 @@ func TestPostgresStoreContract(t *testing.T) {
 	}
 	t.Cleanup(store.Close)
 	t.Run("durable ownership", func(t *testing.T) { assertOwnershipContract(t, store) })
+	t.Run("atomic initial checkpoint", func(t *testing.T) { assertInitialCheckpointContract(t, store) })
 
 	p := runstore.CreateParams{
 		ID: "run-pg-1", RequestID: "req-pg-1", SessionID: "s1", AgentID: "42",

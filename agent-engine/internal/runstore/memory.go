@@ -2,6 +2,7 @@ package runstore
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"sync"
@@ -45,6 +46,9 @@ func (s *MemoryStore) CreateOrGet(_ context.Context, p CreateParams) (*Run, bool
 	if _, exists := s.byID[p.ID]; exists {
 		return nil, false, fmt.Errorf("run id already exists")
 	}
+	if p.InitialCheckpoint != nil && (p.InitialCheckpoint.Kind == "" || !json.Valid(p.InitialCheckpoint.Payload)) {
+		return nil, false, fmt.Errorf("initial checkpoint requires a kind and valid JSON")
+	}
 	now := time.Now().UTC()
 	r := &Run{
 		ID:                 p.ID,
@@ -62,6 +66,10 @@ func (s *MemoryStore) CreateOrGet(_ context.Context, p CreateParams) (*Run, bool
 	}
 	s.byID[r.ID] = r
 	s.byRequestID[r.RequestID] = r.ID
+	if p.InitialCheckpoint != nil {
+		s.checkpoints[r.ID] = []Checkpoint{{RunID: r.ID, CheckpointSeq: 1, Kind: p.InitialCheckpoint.Kind,
+			Payload: append([]byte(nil), p.InitialCheckpoint.Payload...), CreatedAt: now}}
+	}
 	return cloneRun(r), true, nil
 }
 

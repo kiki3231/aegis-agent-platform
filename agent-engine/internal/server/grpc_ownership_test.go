@@ -3,7 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -34,8 +34,14 @@ func TestChatTakeoverAfterAssertRejectsOldCheckpointAndFailure(t *testing.T) {
 	mem := runstore.NewMemoryStore()
 	s := &takeoverCheckpointStore{OwnedStore: mem}
 	h := startChatHarnessWithStore(t, s)
+	var bootstrap *runstore.Checkpoint
 	s.takeover = func(ctx context.Context, old runstore.Ownership) error {
 		// SaveCheckpointOwned is called after the old Redis Assert succeeded.
+		var err error
+		bootstrap, err = mem.LatestCheckpoint(ctx, old.RunID)
+		if err != nil {
+			return err
+		}
 		h.mr.FastForward(time.Minute)
 		client := redis.NewClient(&redis.Options{Addr: h.mr.Addr()})
 		t.Cleanup(func() { _ = client.Close() })
@@ -69,8 +75,9 @@ func TestChatTakeoverAfterAssertRejectsOldCheckpointAndFailure(t *testing.T) {
 	if err != nil || run.Status != runstatus.Running || run.FencingToken != 2 || run.LastEventSeq != 0 {
 		t.Fatalf("successor mutated: run=%+v err=%v", run, err)
 	}
-	if _, err := mem.LatestCheckpoint(context.Background(), run.ID); !errors.Is(err, runstore.ErrNotFound) {
-		t.Fatalf("stale checkpoint persisted: %v", err)
+	checkpoint, err := mem.LatestCheckpoint(context.Background(), run.ID)
+	if err != nil || bootstrap == nil || bootstrap.CheckpointSeq != 1 || bootstrap.Kind != runstore.CheckpointPreLLM || !reflect.DeepEqual(bootstrap, checkpoint) {
+		t.Fatalf("stale owner changed bootstrap checkpoint: before=%+v after=%+v err=%v", bootstrap, checkpoint, err)
 	}
 }
 
