@@ -2,6 +2,7 @@ $ErrorActionPreference = "Stop"
 $source = Split-Path $PSScriptRoot -Parent
 $workspace = Join-Path ([System.IO.Path]::GetTempPath()) ("aegis-drill-tests-" + [guid]::NewGuid().ToString("N"))
 $originalLocation = Get-Location
+$previousTemp = [Environment]::GetEnvironmentVariable("TEMP", "Process")
 $failed = [System.Collections.Generic.List[string]]::new()
 
 function Invoke-FakeDocker {
@@ -84,6 +85,8 @@ function Assert-DrillOutcome([string]$Name, [hashtable]$Parameters, [bool]$Shoul
 }
 
 try {
+    # TEMP is absent on Linux runners. Every drill must still find a safe temp directory.
+    [Environment]::SetEnvironmentVariable("TEMP", $null, "Process")
     $directory = Join-Path $workspace "scripts/drills"
     New-Item -ItemType Directory -Path $directory -Force | Out-Null
     New-Item -ItemType Directory -Path (Join-Path $workspace "agent-engine") -Force | Out-Null
@@ -129,6 +132,7 @@ try {
     if ($failed.Count -gt 0) { throw ($failed -join "`n") }
     Write-Output "PASS Required command failures cannot produce successful drill evidence"
 } finally {
+    [Environment]::SetEnvironmentVariable("TEMP", $previousTemp, "Process")
     Set-Location $originalLocation
     $resolved = [System.IO.Path]::GetFullPath($workspace)
     $temporaryRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath())
