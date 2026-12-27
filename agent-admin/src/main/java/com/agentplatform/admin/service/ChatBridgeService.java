@@ -5,6 +5,7 @@ import com.agentplatform.admin.grpc.AgentEvent;
 import com.agentplatform.admin.service.chat.ChatCommandService;
 import com.agentplatform.admin.service.chat.ChatCommandService.ChatCommandException;
 import com.agentplatform.admin.service.chat.ChatCommandService.PreparedChat;
+import com.agentplatform.admin.service.chat.ChatCommandService.SessionLease;
 import com.agentplatform.admin.service.chat.ChatGrpcClient;
 import com.agentplatform.admin.service.chat.ChatSseRelay;
 import io.grpc.Context;
@@ -99,13 +100,40 @@ public class ChatBridgeService {
                                   Context.CancellableContext cancellableContext,
                                   Runnable releaseGate) {
         PreparedChat prepared;
+        AtomicReference<SessionLease> acquiredLease = new AtomicReference<>();
+        Runnable closeLease = () -> {
+            SessionLease lease = acquiredLease.get();
+            if (lease != null) {
+                lease.stopRenewal();
+                dispatchAsync(lease::close);
+            }
+        };
         try {
-            prepared = commandService.prepare(req, authUserId);
+            SessionLease lease = commandService.acquireSession(req, () -> {
+                try {
+                    sseRelay.completeWithError(emitter, "SESSION_LOCK_LOST", "会话锁已失效，请稍后重试");
+                } finally {
+                    cancellableContext.cancel(new IllegalStateException("session lock lost"));
+                    releaseGate.run();
+                }
+            });
+            acquiredLease.set(lease);
+            cancellableContext.addListener(ignored -> closeLease.run(), Runnable::run);
+            if (cancellableContext.isCancelled()) {
+                closeLease.run();
+                releaseGate.run();
+                return;
+            }
+            prepared = commandService.prepare(req, authUserId, lease);
         } catch (ChatCommandException e) {
-            sseRelay.completeWithError(emitter, e.getCode(), e.getMessage());
+            closeLease.run();
+            if (!cancellableContext.isCancelled()) {
+                sseRelay.completeWithError(emitter, e.getCode(), e.getMessage());
+            }
             releaseGate.run();
             return;
         } catch (Exception e) {
+            closeLease.run();
             log.error("chat_prepare_failed", e);
             sseRelay.completeWithError(emitter, "INTERNAL", e.getMessage());
             releaseGate.run();
@@ -114,14 +142,9 @@ public class ChatBridgeService {
 
         final String persistSessionId = prepared.sessionId();
         final String persistTraceId = prepared.traceId();
-        final String lockKey = prepared.lockKey();
-        final String lockToken = prepared.lockToken();
         final AtomicBoolean cleaned = new AtomicBoolean(false);
         Runnable cleanupAll = () -> {
-            if (cleaned.compareAndSet(false, true)) {
-                dispatchAsync(() -> commandService.unlock(lockKey, lockToken));
-                releaseGate.run();
-            }
+            if (cleaned.compareAndSet(false, true)) releaseGate.run();
         };
 
         // 单会话严格有序的异步落库链（TOOL_CALL -> TOOL_RESULT -> assistant），不阻塞 Netty event-loop

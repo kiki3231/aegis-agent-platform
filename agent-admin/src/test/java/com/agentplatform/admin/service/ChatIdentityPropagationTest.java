@@ -44,7 +44,7 @@ class ChatIdentityPropagationTest {
         version.setVersion(1);
         when(agents.getPublishedVersion(1L)).thenReturn(version);
         ChatCommandService commands = new ChatCommandService(sessions, messages, agents, redis,
-                new ObjectMapper(), 120);
+                new ObjectMapper(), 120, mock(java.util.concurrent.ScheduledExecutorService.class));
         ManualExecutor executor = new ManualExecutor();
         ChatBridgeService bridge = new ChatBridgeService(commands, mock(ChatGrpcClient.class),
                 mock(ChatSseRelay.class), executor, 1);

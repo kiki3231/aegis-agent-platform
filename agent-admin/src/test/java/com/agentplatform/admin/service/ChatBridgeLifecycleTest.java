@@ -24,6 +24,7 @@ class ChatBridgeLifecycleTest {
     private final ChatCommandService commands = mock(ChatCommandService.class);
     private final ChatGrpcClient grpc = mock(ChatGrpcClient.class);
     private final ChatSseRelay relay = mock(ChatSseRelay.class);
+    private final ChatCommandService.SessionLease lease = mock(ChatCommandService.SessionLease.class);
 
     @Test
     void announcesSessionBeforeTheFirstEngineEvent() throws Exception {
@@ -46,7 +47,7 @@ class ChatBridgeLifecycleTest {
         bridge.chat(request());
 
         verify(commands, never()).saveAssistant(anyString(), anyString(), anyString());
-        verify(commands).unlock("lock", "token");
+        verify(lease, atLeastOnce()).close();
         assertEquals(1, bridge.availableInFlightPermits());
     }
 
@@ -59,7 +60,7 @@ class ChatBridgeLifecycleTest {
         bridge.chat(request());
 
         verify(commands).saveAssistant("session-1", "answer", "trace");
-        verify(commands).unlock("lock", "token");
+        verify(lease, atLeastOnce()).close();
         assertEquals(1, bridge.availableInFlightPermits());
     }
 
@@ -72,12 +73,13 @@ class ChatBridgeLifecycleTest {
 
         bridge.chat(request());
 
-        verify(commands).unlock("lock", "token");
+        verify(lease, atLeastOnce()).close();
         assertEquals(1, bridge.availableInFlightPermits());
     }
 
     private void prepare(boolean resume) {
-        when(commands.prepare(any(), any())).thenReturn(new ChatCommandService.PreparedChat(
+        when(commands.acquireSession(any(), any())).thenReturn(lease);
+        when(commands.prepare(any(), any(), any())).thenReturn(new ChatCommandService.PreparedChat(
                 "session-1", "lock", "token", "trace", resume, AgentRequest.getDefaultInstance()));
     }
 

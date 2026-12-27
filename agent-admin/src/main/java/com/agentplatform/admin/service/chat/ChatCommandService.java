@@ -16,6 +16,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
@@ -28,6 +29,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Chat 命令侧：会话锁、落库、组装 gRPC AgentRequest。
@@ -41,33 +46,40 @@ public class ChatCommandService {
             Long.class
     );
 
+    private static final DefaultRedisScript<Long> RENEW_SCRIPT = new DefaultRedisScript<>(
+            "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('pexpire', KEYS[1], ARGV[2]) else return 0 end",
+            Long.class
+    );
+
     private final SessionRepository sessionRepo;
     private final MessageRepository messageRepo;
     private final AgentService agentService;
     private final StringRedisTemplate redis;
     private final ObjectMapper mapper;
     private final long lockTtlSeconds;
+    private final ScheduledExecutorService lockScheduler;
 
     public ChatCommandService(SessionRepository sessionRepo,
                               MessageRepository messageRepo,
                               AgentService agentService,
                               StringRedisTemplate redis,
                               ObjectMapper mapper,
-                              @Value("${agent.chat.session-lock-ttl-seconds:120}") long lockTtlSeconds) {
+                              @Value("${agent.chat.session-lock-ttl-seconds:120}") long lockTtlSeconds,
+                              @Qualifier("sessionLockScheduler") ScheduledExecutorService lockScheduler) {
         this.sessionRepo = sessionRepo;
         this.messageRepo = messageRepo;
         this.agentService = agentService;
         this.redis = redis;
         this.mapper = mapper;
-        this.lockTtlSeconds = lockTtlSeconds;
+        this.lockTtlSeconds = Math.max(1, lockTtlSeconds);
+        this.lockScheduler = lockScheduler;
     }
 
-    public PreparedChat prepare(ChatRequest req, String userId) {
+    public SessionLease acquireSession(ChatRequest req, Runnable onLost) {
         String sessionId = req.getSessionId();
         if (sessionId == null || sessionId.isBlank()) {
             sessionId = compactUuid();
         }
-        boolean isResume = req.getResumeFromSeq() != null && req.getResumeFromSeq() > 0;
         String lockKey = "session:lock:" + sessionId;
         String lockToken = compactUuid();
 
@@ -79,9 +91,25 @@ public class ChatCommandService {
             throw new ChatCommandException("SESSION_BUSY", "会话忙，请稍后再试（同 session 并发消息被串行化）");
         }
 
+        SessionLease lease = new SessionLease(sessionId, lockKey, lockToken, onLost);
         try {
+            lease.start();
+            return lease;
+        } catch (RuntimeException e) {
+            lease.close();
+            throw e;
+        }
+    }
+
+    public PreparedChat prepare(ChatRequest req, String userId, SessionLease lease) {
+        String sessionId = lease.sessionId;
+        boolean isResume = req.getResumeFromSeq() != null && req.getResumeFromSeq() > 0;
+        try {
+            lease.checkActive();
             AgentVersionEntity version = agentService.getPublishedVersion(req.getAgentId());
+            lease.checkActive();
             ensureSession(sessionId, req, version, userId);
+            lease.checkActive();
             if (!isResume) {
                 saveMessage(sessionId, "user", req.getMessage(), null, null, null);
             }
@@ -106,9 +134,10 @@ public class ChatCommandService {
             if (isResume) {
                 grpcBuilder.setResumeFromSeq(req.getResumeFromSeq());
             }
-            return new PreparedChat(sessionId, lockKey, lockToken, traceId, isResume, grpcBuilder.build());
+            lease.checkActive();
+            return new PreparedChat(sessionId, lease.key, lease.token, traceId, isResume, grpcBuilder.build());
         } catch (RuntimeException e) {
-            unlock(lockKey, lockToken);
+            lease.close();
             throw e;
         }
     }
@@ -149,6 +178,63 @@ public class ChatCommandService {
             redis.execute(UNLOCK_SCRIPT, Collections.singletonList(key), token);
         } catch (Exception e) {
             log.warn("redis_unlock_failed key={} err={}", key, e.getMessage());
+        }
+    }
+
+    public final class SessionLease implements AutoCloseable {
+        private final String sessionId;
+        private final String key;
+        private final String token;
+        private final Runnable onLost;
+        private final AtomicBoolean closed = new AtomicBoolean();
+        private final AtomicBoolean unlocked = new AtomicBoolean();
+        private volatile ScheduledFuture<?> renewal;
+
+        private SessionLease(String sessionId, String key, String token, Runnable onLost) {
+            this.sessionId = sessionId;
+            this.key = key;
+            this.token = token;
+            this.onLost = onLost;
+        }
+
+        private void start() {
+            long intervalMillis = Math.max(1, Duration.ofSeconds(lockTtlSeconds).toMillis() / 3);
+            renewal = lockScheduler.scheduleWithFixedDelay(this::renew, intervalMillis,
+                    intervalMillis, TimeUnit.MILLISECONDS);
+            if (closed.get()) renewal.cancel(false);
+        }
+
+        private void renew() {
+            if (closed.get()) return;
+            boolean renewed;
+            try {
+                renewed = Long.valueOf(1).equals(redis.execute(RENEW_SCRIPT,
+                        Collections.singletonList(key), token,
+                        String.valueOf(Duration.ofSeconds(lockTtlSeconds).toMillis())));
+            } catch (Exception e) {
+                log.warn("redis_lock_renew_failed key={} err={}", key, e.getMessage());
+                renewed = false;
+            }
+            if (!renewed && closed.compareAndSet(false, true)) {
+                if (renewal != null) renewal.cancel(false);
+                onLost.run();
+            }
+        }
+
+        private void checkActive() {
+            if (closed.get()) {
+                throw new ChatCommandException("SESSION_LOCK_LOST", "会话锁已失效，请稍后重试");
+            }
+        }
+
+        public void stopRenewal() {
+            if (closed.compareAndSet(false, true) && renewal != null) renewal.cancel(false);
+        }
+
+        @Override
+        public void close() {
+            stopRenewal();
+            if (unlocked.compareAndSet(false, true)) unlock(key, token);
         }
     }
 
