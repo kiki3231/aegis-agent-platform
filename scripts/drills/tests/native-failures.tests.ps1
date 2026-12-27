@@ -9,7 +9,7 @@ function Invoke-FakeDocker {
     $arguments = @($args)
     if ($arguments[0] -eq "cp") {
         [System.IO.File]::WriteAllText($arguments[2], "isolated mock backup")
-    } elseif ($arguments -contains "pg_restore") {
+    } elseif (($arguments -contains "pg_restore") -and $global:AegisDrillFailRestore) {
         $global:LASTEXITCODE = 9
         Write-Output "simulated restore failure"
     } elseif ($arguments -contains "-tAc") {
@@ -22,7 +22,7 @@ function Invoke-FakeDocker {
 
 function Invoke-FakeKubectl {
     $global:LASTEXITCODE = 0
-    if ($args -contains "undo") {
+    if (($args -contains "undo") -and $global:AegisDrillFailUndo) {
         $global:LASTEXITCODE = 7
         Write-Output "simulated rollout undo failure"
     } elseif ($args -contains "kustomize") {
@@ -32,7 +32,7 @@ function Invoke-FakeKubectl {
     }
 }
 
-function Assert-DrillRejectsFailedCommand([string]$Name, [hashtable]$Parameters) {
+function Assert-DrillOutcome([string]$Name, [hashtable]$Parameters, [bool]$ShouldFail) {
     $global:LASTEXITCODE = 0
     $global:AegisDrillSelectCalls = 0
     $rejected = $false
@@ -42,7 +42,13 @@ function Assert-DrillRejectsFailedCommand([string]$Name, [hashtable]$Parameters)
     } catch {
         $rejected = $true
     }
-    if (-not $rejected) { $failed.Add("$Name accepted a failed required command") }
+    if ($ShouldFail -and -not $rejected) { $failed.Add("$Name accepted a failed required command") }
+    if (-not $ShouldFail -and $rejected) { $failed.Add("$Name rejected successful commands") }
+    if (-not $ShouldFail) {
+        $prefix = [System.IO.Path]::GetFileNameWithoutExtension($Name)
+        $records = @(Get-ChildItem -LiteralPath (Join-Path $workspace "docs/drills/records") -Filter "$prefix-*.md")
+        if ($records.Count -eq 0) { $failed.Add("$Name produced no successful evidence") }
+    }
 }
 
 try {
@@ -51,8 +57,14 @@ try {
     Copy-Item -Path (Join-Path $source "*.ps1") -Destination $directory
     Set-Alias -Name docker -Value Invoke-FakeDocker -Scope Script
     Set-Alias -Name kubectl -Value Invoke-FakeKubectl -Scope Script
-    Assert-DrillRejectsFailedCommand "postgres-backup-restore.ps1" @{}
-    Assert-DrillRejectsFailedCommand "k8s-rollout.ps1" @{ Apply = $true }
+    $global:AegisDrillFailRestore = $true
+    $global:AegisDrillFailUndo = $true
+    Assert-DrillOutcome "postgres-backup-restore.ps1" @{} $true
+    Assert-DrillOutcome "k8s-rollout.ps1" @{ Apply = $true } $true
+    $global:AegisDrillFailRestore = $false
+    $global:AegisDrillFailUndo = $false
+    Assert-DrillOutcome "postgres-backup-restore.ps1" @{} $false
+    Assert-DrillOutcome "k8s-rollout.ps1" @{ Apply = $true } $false
     if ($failed.Count -gt 0) { throw ($failed -join "`n") }
     Write-Output "PASS Required command failures cannot produce successful drill evidence"
 } finally {
@@ -64,4 +76,5 @@ try {
     }
     if (Test-Path -LiteralPath $resolved) { Remove-Item -LiteralPath $resolved -Recurse -Force }
     Remove-Variable -Name AegisDrillSelectCalls -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable -Name AegisDrillFailRestore, AegisDrillFailUndo -Scope Global -ErrorAction SilentlyContinue
 }
