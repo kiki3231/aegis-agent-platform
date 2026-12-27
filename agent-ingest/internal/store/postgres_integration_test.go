@@ -329,4 +329,10 @@ func TestStoreValidatesEmbeddingDimensionsAgainstSchema(t *testing.T) {
 	if err := st.ValidateEmbeddingDimensions(ctx, 1536); err == nil {
 		t.Fatal("accepted default dimensions against custom vector(3) schema")
 	}
+	if _, err := st.Pool().Exec(ctx, "DROP INDEX idx_kb_chunks_embedding; ALTER TABLE kb_chunks ALTER COLUMN embedding TYPE text USING embedding::text"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ValidateEmbeddingDimensions(ctx, 3); err == nil {
+		t.Fatal("accepted a text column as vector storage")
+	}
 }

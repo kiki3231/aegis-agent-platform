@@ -37,42 +37,40 @@ if (-not (Test-DrillReadyResponse $victimReady0) -or -not (Test-DrillReadyRespon
     throw "Both engines must be ready before the failover drill"
 }
 
-$victimStopped = $false
 try {
-Invoke-DrillCommand docker @("stop", $Victim) | Out-Null
-$victimStopped = $true
-Write-Host "Stopped $Victim"
-# Give Envoy STRICT_DNS / outlier ejection a moment to drop the dead endpoint.
-Start-Sleep -Seconds 8
+    Invoke-DrillCommand docker @("stop", $Victim) | Out-Null
+    Write-Host "Stopped $Victim"
+    # Give Envoy STRICT_DNS / outlier ejection a moment to drop the dead endpoint.
+    Start-Sleep -Seconds 8
 
-$survivorReady1 = Test-Readyz $Survivor
-Write-Host "after_stop survivor_readyz=$survivorReady1"
+    $survivorReady1 = Test-Readyz $Survivor
+    Write-Host "after_stop survivor_readyz=$survivorReady1"
 
-$chatOk = "skipped"
-$chatDetail = ""
-if (-not $SkipLoadProbe) {
-    Write-Host "Probing new Chat via LB gRPC ($LbAddr) with concurrency=1 requests=5 ..."
-    Push-Location (Join-Path $Root "agent-engine")
-    try {
-        $probeOut = Invoke-DrillCommand go @("run", "./cmd/loadtest", "-addr", $LbAddr, "-concurrency", "1", "-requests", "5", "-timeout", "45s")
-        $chatDetail = ($probeOut | Out-String).Trim()
-        Write-Host $chatDetail
-        # Require exact zero failures (avoid substring match on error_rate=0.3333).
-        if ($chatDetail -match "ok=5\b" -and $chatDetail -match "fail=0\b") {
-            $chatOk = "PASS"
-        } else {
+    $chatOk = "skipped"
+    $chatDetail = ""
+    if (-not $SkipLoadProbe) {
+        Write-Host "Probing new Chat via LB gRPC ($LbAddr) with concurrency=1 requests=5 ..."
+        Push-Location (Join-Path $Root "agent-engine")
+        try {
+            $probeOut = Invoke-DrillCommand go @("run", "./cmd/loadtest", "-addr", $LbAddr, "-concurrency", "1", "-requests", "5", "-timeout", "45s")
+            $chatDetail = ($probeOut | Out-String).Trim()
+            Write-Host $chatDetail
+            # Require exact zero failures (avoid substring match on error_rate=0.3333).
+            if ($chatDetail -match "ok=5\b" -and $chatDetail -match "fail=0\b") {
+                $chatOk = "PASS"
+            } else {
+                $chatOk = "FAIL"
+            }
+        } catch {
             $chatOk = "FAIL"
+            $chatDetail = $_.Exception.Message
+            Write-Host "Chat probe error: $chatDetail"
+        } finally {
+            Pop-Location
         }
-    } catch {
-        $chatOk = "FAIL"
-        $chatDetail = $_.Exception.Message
-        Write-Host "Chat probe error: $chatDetail"
-    } finally {
-        Pop-Location
     }
-}
 } finally {
-    if ($victimStopped) { Invoke-DrillCommand docker @("start", $Victim) | Out-Null }
+    Invoke-DrillCommand docker @("start", $Victim) | Out-Null
 }
 
 $ended = Get-Date

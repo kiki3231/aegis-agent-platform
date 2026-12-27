@@ -1,5 +1,6 @@
-# D2b kill-owner RTO：杀 owner 后轮询 agent_runs 直至终态，记录墙钟耗时。
-# 依赖 R0-3 后台续跑；无客户端重连也应到达 SUCCEEDED/FAILED。
+# D2b 合成孤儿 run 恢复观测，停一个实例后轮询 agent_runs 至终态。
+# 合成 run 没有绑定 victim 的真实租约，结果不能证明实际 owner 丢失 RTO。
+# 依赖 R0-3 后台续跑，无客户端重连也应到达终态。
 # Usage:
 #   .\scripts\drills\kill-owner-rto.ps1
 #   .\scripts\drills\kill-owner-rto.ps1 -ThresholdSec 30
@@ -29,7 +30,7 @@ $DrillTs = Get-Date -Format "yyyyMMdd-HHmmss"
 $RecordDir = Join-Path $Root "docs/drills/records"
 New-Item -ItemType Directory -Force -Path $RecordDir | Out-Null
 
-Write-Host "== Kill-owner RTO drill (R0-5) =="
+Write-Host "== Synthetic orphan recovery observation (R0-5) =="
 Write-Host "Victim=$Victim Survivor=$Survivor Postgres=$Postgres ThresholdSec=$ThresholdSec"
 
 function Get-RunStatus([string]$RunId) {
@@ -86,8 +87,8 @@ ON CONFLICT (run_id, checkpoint_seq) DO NOTHING;
 $sqlPath = Join-Path $env:TEMP "kill-owner-rto-$DrillTs.sql"
 [System.IO.File]::WriteAllText($sqlPath, $insert)
 try {
-    Get-Content -LiteralPath $sqlPath -Raw -Encoding UTF8 | docker exec -i $Postgres psql -U $PgUser -d $PgDb -v ON_ERROR_STOP=1 | Out-Host
-    if ($LASTEXITCODE -ne 0) { throw "Synthetic run setup failed with exit code $LASTEXITCODE" }
+        Get-Content -LiteralPath $sqlPath -Raw -Encoding UTF8 | docker exec -i $Postgres psql -U $PgUser -d $PgDb -v ON_ERROR_STOP=1 | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "Synthetic run setup failed with exit code $LASTEXITCODE" }
 } finally {
     Remove-Item -LiteralPath $sqlPath -ErrorAction SilentlyContinue
 }
@@ -99,23 +100,23 @@ if ($synStatus -notmatch '^(RUNNING|RECOVERING)$') {
 
 $killAt = Get-Date
 Write-Host "kill_at=$($killAt.ToString('o'))"
-Invoke-DrillCommand docker @("stop", $Victim) | Out-Null
-Write-Host "Stopped $Victim"
-
 try {
-$terminal = $false
-$finalStatus = ""
-$deadline = $killAt.AddSeconds($PollTimeoutSec)
-while ((Get-Date) -lt $deadline) {
-    $finalStatus = Get-RunStatus $syntheticId
-    if ($finalStatus -match '^(SUCCEEDED|FAILED|CANCELLED)$') {
-        $terminal = $true
-        break
+    Invoke-DrillCommand docker @("stop", $Victim) | Out-Null
+    Write-Host "Stopped $Victim"
+
+    $terminal = $false
+    $finalStatus = ""
+    $deadline = $killAt.AddSeconds($PollTimeoutSec)
+    while ((Get-Date) -lt $deadline) {
+        $finalStatus = Get-RunStatus $syntheticId
+        if ($finalStatus -match '^(SUCCEEDED|FAILED|CANCELLED)$') {
+            $terminal = $true
+            break
+        }
+        Start-Sleep -Milliseconds $PollIntervalMs
     }
-    Start-Sleep -Milliseconds $PollIntervalMs
-}
-$doneAt = Get-Date
-$elapsedSec = [math]::Round(($doneAt - $killAt).TotalSeconds, 3)
+    $doneAt = Get-Date
+    $elapsedSec = [math]::Round(($doneAt - $killAt).TotalSeconds, 3)
 } finally {
     Invoke-DrillCommand docker @("start", $Victim) | Out-Null
 }
@@ -127,17 +128,16 @@ if (-not $terminal) {
     $reason = "timeout after ${PollTimeoutSec}s; last_status=$finalStatus"
 } elseif ($elapsedSec -le $ThresholdSec) {
     $pass = $true
-    $verdict = "PASS"
+    $verdict = "PASS_ORPHAN_RECOVERY"
     $reason = "terminal=$finalStatus within threshold ${ThresholdSec}s (measured ${elapsedSec}s)"
 } else {
-    $verdict = "PASS_SLOW"
-    $pass = $true  # 功能达成但超过口头 30s；据实记录
-    $reason = "terminal=$finalStatus but RTO ${elapsedSec}s > threshold ${ThresholdSec}s — revise claims"
+    $verdict = "FAIL_THRESHOLD"
+    $reason = "terminal=$finalStatus but observed interval ${elapsedSec}s exceeds threshold ${ThresholdSec}s"
 }
 
 $recordPath = Join-Path $RecordDir "kill-owner-rto-$DrillTs.md"
 $md = @"
-# Kill-owner RTO drill record (R0-5)
+# Synthetic orphan recovery observation (R0-5)
 
 **Date:** $DrillTs  
 **Victim:** ``$Victim``  
@@ -167,9 +167,11 @@ $md = @"
 
 $reason
 
-- Script threshold is ``$ThresholdSec`` seconds (not a marketing claim).
-- Record measured value even when above 30s; revise README / fault-model RTO wording accordingly.
-- Do **not** claim 30s RTO unless verdict is PASS with measured ≤ 30.
+- The synthetic run has no verified lease association with ``$Victim``.
+- This observation covers orphan scanning and terminal progress during an instance outage.
+- A terminal result can be SUCCEEDED, FAILED or CANCELLED and does not establish business success.
+- The script enforces the configured threshold of ``$ThresholdSec`` seconds.
+- Actual owner-loss RTO requires an in-flight run with a verified victim lease and independent timing.
 
 ## Environment
 

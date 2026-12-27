@@ -6,7 +6,7 @@
 
 每个文档含 100 个切片，每片 1,200 个 ASCII 字符，每个向量含 1,536 维。路径覆盖 Inbox、文档合并、切片写入、待嵌入查询、向量写入、文档与 Outbox 原子完成。向量预先生成，所有运行使用相同数据。真实表结构与 HNSW 索引来自 `deploy/init.sql`。
 
-基线为 `939346f` 的逐条 SQL 存储实现，包含本轮正确性修复。候选为本报告同次提交的 COPY、每批 32 条向量更新与兼容文本格式化。五组交替运行基线和候选，每次测量五个文档。每轮验证完成文档数、非空向量数和已发布 Outbox 数，全部错误数为零。
+基线为 `939346f` 的逐条 SQL 存储实现，包含本轮正确性修复。候选为 `5e27565` 的 COPY、每批 32 条向量更新与兼容文本格式化。五组交替运行基线和候选，每次测量五个文档。每轮验证完成文档数、非空向量数和已发布 Outbox 数，全部错误数为零。
 
 ## 结果
 
@@ -46,4 +46,4 @@ go test -tags=integration -c ./internal/store -o ingest-store.test.exe
 ./ingest-store.test.exe '-test.run=^$' '-test.bench=^BenchmarkStoreDocumentIngest$' '-test.benchtime=5x' '-test.count=1'
 ```
 
-本轮原始输出保存在执行机临时目录的 `aegis-ingest-ab-20261227.txt`。应保留原始输出中的工作量、错误数、分配指标以及每轮结果。
+本轮[原始输出](benchmarks/20261227-ingest-ab.txt)已随代码保留。应保留原始输出中的工作量、错误数、分配指标以及每轮结果。

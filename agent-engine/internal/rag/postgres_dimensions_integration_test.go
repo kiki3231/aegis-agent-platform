@@ -74,6 +74,12 @@ func TestPostgresStoreValidatesEmbeddingDimensions(t *testing.T) {
 	if err := store.ValidateEmbeddingDimensions(ctx, 1536); err != nil {
 		t.Fatalf("unconstrained vector rejected positive dimensions: %v", err)
 	}
+	if _, err := pool.Exec(ctx, "ALTER TABLE kb_chunks ALTER COLUMN embedding TYPE text USING embedding::text"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ValidateEmbeddingDimensions(ctx, 1536); err == nil {
+		t.Error("text embedding column accepted")
+	}
 	if _, err := pool.Exec(ctx, "ALTER TABLE kb_chunks DROP COLUMN embedding"); err != nil {
 		t.Fatal(err)
 	}
