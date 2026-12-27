@@ -1,0 +1,2 @@
+package,version,advisory,aliases,severity,source
+io.jsonwebtoken:jjwt-impl,0.12.6,GHSA-j78m-9g88-c867,CVE-2026-142242,HIGH,https://osv.dev/vulnerability/GHSA-j78m-9g88-c867

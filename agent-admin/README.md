@@ -16,6 +16,8 @@
 
 ## 验证
 
+Admin 使用 Java 17 与 Spring Boot 4.2.1，公开 HTTP JSON 暂由 Jackson 2 兼容模块处理。依赖安全检查、升级范围和唯一适用性例外见 [运行依赖安全审查](../docs/reviews/admin-runtime-dependencies-20261227.md)。协议字段和数据库结构保持本轮既有约定。
+
 运行 `mvn --batch-mode --no-transfer-progress verify` 执行单元测试和真实 Spring 权限链测试。
 
 `SessionControlAuthorizationTest` 使用 JWT 过滤器区分会话所有者、其他开发者和管理员，断言拒绝时没有 gRPC 调用。`ChatSessionAuthorizationTest` 在 HTTP 线程清理安全上下文后运行准备任务，验证身份与管理员权限能够跨异步边界保留。
