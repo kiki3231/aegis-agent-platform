@@ -173,6 +173,15 @@ func main() {
 		slog.Error("rag_embedder_init", "err", err)
 		os.Exit(1)
 	}
+	if postgresRAG, ok := ragStore.(*rag.PostgresStore); ok {
+		validateCtx, validateCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err := postgresRAG.ValidateEmbeddingDimensions(validateCtx, ragEmbed.Dims())
+		validateCancel()
+		if err != nil {
+			slog.Error("rag_embedding_dimensions", "err", err)
+			os.Exit(1)
+		}
+	}
 	builtinHandlers["rag_search"] = builtin.NewRAGSearch(&rag.Service{Store: ragStore, Embedder: ragEmbed})
 	if err := registry.RegisterBuiltins(builtinHandlers, tool.BuiltinDefinitions()); err != nil {
 		slog.Error("register_builtins", "err", err)
