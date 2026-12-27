@@ -77,7 +77,7 @@ class ChatBridgeLifecycleTest {
     }
 
     private void prepare(boolean resume) {
-        when(commands.prepare(any())).thenReturn(new ChatCommandService.PreparedChat(
+        when(commands.prepare(any(), any())).thenReturn(new ChatCommandService.PreparedChat(
                 "session-1", "lock", "token", "trace", resume, AgentRequest.getDefaultInstance()));
     }
 

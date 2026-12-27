@@ -41,7 +41,7 @@ class ChatAsyncConcurrencyTest {
             int count = 200;
             ChatBridgeService bridge = new ChatBridgeService(cmd, grpc, relay, tinyPool, 250);
 
-            when(cmd.prepare(any())).thenAnswer(inv -> {
+            when(cmd.prepare(any(), any())).thenAnswer(inv -> {
                 String sid = "s-" + System.nanoTime();
                 return new PreparedChat(sid, "lock:" + sid, "tok", "trace", false, AgentRequest.getDefaultInstance());
             });

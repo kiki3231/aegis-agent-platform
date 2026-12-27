@@ -19,8 +19,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
-import org.springframework.security.core.Authentication;
-import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
@@ -64,7 +62,7 @@ public class ChatCommandService {
         this.lockTtlSeconds = lockTtlSeconds;
     }
 
-    public PreparedChat prepare(ChatRequest req) {
+    public PreparedChat prepare(ChatRequest req, String userId) {
         String sessionId = req.getSessionId();
         if (sessionId == null || sessionId.isBlank()) {
             sessionId = compactUuid();
@@ -83,7 +81,7 @@ public class ChatCommandService {
 
         try {
             AgentVersionEntity version = agentService.getPublishedVersion(req.getAgentId());
-            ensureSession(sessionId, req, version);
+            ensureSession(sessionId, req, version, userId);
             if (!isResume) {
                 saveMessage(sessionId, "user", req.getMessage(), null, null, null);
             }
@@ -164,7 +162,7 @@ public class ChatCommandService {
         }
     }
 
-    private void ensureSession(String sessionId, ChatRequest req, AgentVersionEntity version) {
+    private void ensureSession(String sessionId, ChatRequest req, AgentVersionEntity version, String userId) {
         if (sessionRepo.existsById(sessionId)) {
             return;
         }
@@ -172,17 +170,8 @@ public class ChatCommandService {
         s.setId(sessionId);
         s.setAgentId(req.getAgentId());
         s.setAgentVersion(version.getVersion());
-        s.setUserId(resolveAuthenticatedUserId(req.getUserId()));
+        s.setUserId(userId != null && !userId.isBlank() ? userId : "anonymous");
         sessionRepo.save(s);
-    }
-
-    private static String resolveAuthenticatedUserId(String fallback) {
-        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        if (auth != null && auth.isAuthenticated() && auth.getName() != null
-                && !auth.getName().isBlank() && !"anonymousUser".equals(auth.getName())) {
-            return auth.getName();
-        }
-        return (fallback != null && !fallback.isBlank()) ? fallback : "anonymous";
     }
 
     List<HistoryMessage> buildHistory(String sessionId) {

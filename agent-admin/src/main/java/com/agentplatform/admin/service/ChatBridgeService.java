@@ -100,7 +100,7 @@ public class ChatBridgeService {
                                   Runnable releaseGate) {
         PreparedChat prepared;
         try {
-            prepared = commandService.prepare(req);
+            prepared = commandService.prepare(req, authUserId);
         } catch (ChatCommandException e) {
             sseRelay.completeWithError(emitter, e.getCode(), e.getMessage());
             releaseGate.run();
