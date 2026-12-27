@@ -3,6 +3,7 @@ package runstore
 import (
 	"context"
 	"fmt"
+	"sort"
 	"sync"
 	"time"
 
@@ -40,6 +41,9 @@ func (s *MemoryStore) CreateOrGet(_ context.Context, p CreateParams) (*Run, bool
 	if id, ok := s.byRequestID[p.RequestID]; ok {
 		r := cloneRun(s.byID[id])
 		return r, false, nil
+	}
+	if _, exists := s.byID[p.ID]; exists {
+		return nil, false, fmt.Errorf("run id already exists")
 	}
 	now := time.Now().UTC()
 	r := &Run{
@@ -163,7 +167,10 @@ func (s *MemoryStore) AppendEventsBatch(_ context.Context, events []Event) error
 		existingSeqs[existing.EventSeq] = struct{}{}
 	}
 	now := time.Now().UTC()
-	for _, e := range events {
+	ordered := append([]Event(nil), events...)
+	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].EventSeq < ordered[j].EventSeq })
+	previousSeq := r.LastEventSeq
+	for _, e := range ordered {
 		if _, dup := existingSeqs[e.EventSeq]; dup {
 			continue
 		}
@@ -174,7 +181,7 @@ func (s *MemoryStore) AppendEventsBatch(_ context.Context, events []Event) error
 		if e.EventSeq > r.LastEventSeq {
 			r.LastEventSeq = e.EventSeq
 		}
-		if e.RunStatus != "" && !runstatus.Terminal(r.Status) {
+		if e.EventSeq > previousSeq && e.RunStatus != "" && !runstatus.Terminal(r.Status) {
 			r.Status = e.RunStatus
 		}
 	}
@@ -196,6 +203,7 @@ func (s *MemoryStore) ListEventsAfter(_ context.Context, runID string, afterSeq 
 			out = append(out, e)
 		}
 	}
+	sort.Slice(out, func(i, j int) bool { return out[i].EventSeq < out[j].EventSeq })
 	return out, nil
 }
 
