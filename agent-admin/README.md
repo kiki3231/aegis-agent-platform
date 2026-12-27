@@ -14,6 +14,8 @@
 
 会话锁从拿到锁开始续期，覆盖数据库准备和引擎流处理。续期使用 token 条件更新。锁丢失或 Redis 续期失败会取消上游流并停止续期，定时器在正常完成、失败、超时和断连时回收。
 
+Redis 读超时由显式 `spring.data.redis.timeout` 控制，建连超时由显式 `spring.data.redis.connect-timeout` 控制，两项独立生效。未配置时保留原客户端默认值，命令等待为 60 秒，建连为 10 秒。本轮未设置新的生产超时要求。Redis 不可用时拒绝无锁执行，错误返回所需时间受这些配置和具体连接状态影响。
+
 ## 验证
 
 Admin 使用 Java 17 与 Spring Boot 4.2.1，公开 HTTP JSON 暂由 Jackson 2 兼容模块处理。依赖安全检查、升级范围和唯一适用性例外见 [运行依赖安全审查](../docs/reviews/admin-runtime-dependencies-20261227.md)。协议字段和数据库结构保持本轮既有约定。
