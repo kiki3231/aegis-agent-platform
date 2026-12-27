@@ -47,6 +47,13 @@ if ($LASTEXITCODE -ne 0) { throw 'Business journey failed' }
 
 默认运行全部映射流程。单项复现使用 `--feature auth_rbac`，可重复传入 `--feature`。完整范围见 [feature map](features/README.md)。所有写操作经公开用户 API，数据库查询只用于核对结果。故障流程只操作标签匹配的本轮容器，结束时恢复容器并等待就绪。
 
+完整交付还执行[Redis 不可用流程](features/redis-unavailable.md)，暂停并恢复同一标签和不可变 ID 的隔离 Redis。必须证明故障请求零 LLM、零持久 run，恢复后的新请求成功，旧请求没有延迟执行，并等待容器 health 后通过严格 Doctor。
+
+```powershell
+python scripts/verification/redis_probe.py --state $state
+if ($LASTEXITCODE -ne 0) { throw 'Redis failure probe failed' }
+```
+
 浏览器补充验收应打开 `urls.admin`，通过“登录控制台”登录，依次检查“Agent 管理”“对话调试”“工具与 MCP”“知识库 RAG”“系统状态”。按实际可访问名称定位控件，记录输入动作、结果画面和关联服务证据。禁止通过脚本修改 React 状态、localStorage 或数据库来伪造用户流程。
 
 ## Evidence
@@ -76,6 +83,7 @@ Get-ChildItem -LiteralPath $evidence
 | `scripts/verification/launch.ps1` | 构建并启动全隔离环境 |
 | `scripts/verification/stack.py` | launch、doctor、capture、cleanup 生命周期 |
 | `scripts/verification/drive.py` | 公开 API/SSE 用户流程及只读侧效应证明 |
+| `scripts/verification/redis_probe.py` | 隔离 Redis 暂停、请求拒绝、恢复和零延迟执行证明 |
 | `scripts/verification/provider_fixture.py` | 仅替代外部模型 HTTP 边界，包含完整、截断、错误和慢响应 |
 | `scripts/verify.ps1` | 格式、静态检查、race、Console、Java、Compose、演练及真实 PG 合同 |
 
