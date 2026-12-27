@@ -175,9 +175,18 @@ export const api = {
       authSecretRef?: string;
     }
   ) {
+    let schema: unknown;
+    try {
+      schema = JSON.parse(payload.schema);
+    } catch {
+      throw new Error('Schema 必须是有效的 JSON 对象。');
+    }
+    if (schema === null || typeof schema !== 'object' || Array.isArray(schema)) {
+      throw new Error('Schema 必须是有效的 JSON 对象。');
+    }
     return request<ToolEntity>('/api/v1/tools', token, {
       method: 'POST',
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, schema }),
     });
   },
 
