@@ -9,6 +9,8 @@ import com.agentplatform.admin.repository.KnowledgeBaseRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
@@ -112,4 +114,36 @@ class KnowledgeIngestServiceTest {
         req.setName("  ");
         assertThrows(ResponseStatusException.class, () -> svc.createKnowledgeBase(req));
     }
+    @ParameterizedTest
+    @ValueSource(strings = {"name", "embedModel"})
+    void createKbRejectsValuesThatExceedStorage(String field) {
+        CreateKnowledgeBaseRequest request = new CreateKnowledgeBaseRequest();
+        request.setName("valid");
+        if (field.equals("name")) request.setName("x".repeat(129));
+        else request.setEmbedModel("x".repeat(129));
+
+        ResponseStatusException error = assertThrows(ResponseStatusException.class, () -> svc.createKnowledgeBase(request));
+
+        assertEquals(400, error.getStatusCode().value());
+        verifyNoInteractions(kbRepo, docRepo, publisher);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"title", "source"})
+    void uploadRejectsValuesThatExceedStorage(String field) {
+        KnowledgeBaseEntity kb = new KnowledgeBaseEntity();
+        kb.setId(1L);
+        when(kbRepo.findById(1L)).thenReturn(Optional.of(kb));
+        UploadKbDocumentRequest request = new UploadKbDocumentRequest();
+        request.setTitle("valid");
+        request.setContent("markdown");
+        if (field.equals("title")) request.setTitle("x".repeat(513));
+        else request.setSource("x".repeat(513));
+
+        ResponseStatusException error = assertThrows(ResponseStatusException.class, () -> svc.uploadMarkdown(1L, request));
+
+        assertEquals(400, error.getStatusCode().value());
+        verifyNoInteractions(docRepo, publisher);
+    }
+
 }

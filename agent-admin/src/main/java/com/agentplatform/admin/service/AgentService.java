@@ -2,6 +2,7 @@ package com.agentplatform.admin.service;
 
 import com.agentplatform.admin.dto.CreateAgentRequest;
 import com.agentplatform.admin.dto.UpdateAgentRequest;
+import com.agentplatform.admin.dto.RequestValidation;
 import com.agentplatform.admin.entity.AgentEntity;
 import com.agentplatform.admin.entity.AgentVersionEntity;
 import com.agentplatform.admin.repository.AgentRepository;
@@ -43,6 +44,9 @@ public class AgentService {
 
     @Transactional
     public AgentEntity createAgent(CreateAgentRequest req) {
+        RequestValidation.requireText(req.getName(), "name", 128);
+        RequestValidation.maxLength(req.getModel(), "model", 128);
+        RequestValidation.maxLength(req.getMode(), "mode", 16);
         if (agentRepo.findByName(req.getName()).isPresent()) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Agent 名称已存在");
         }
@@ -57,6 +61,8 @@ public class AgentService {
 
     @Transactional
     public AgentVersionEntity createVersion(Long agentId, UpdateAgentRequest req) {
+        RequestValidation.maxLength(req.getModel(), "model", 128);
+        RequestValidation.maxLength(req.getMode(), "mode", 16);
         lockAgent(agentId);
         AgentVersionEntity latest = versionRepo.findTopByAgentIdOrderByVersionDesc(agentId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "无版本记录"));

@@ -1,6 +1,7 @@
 package com.agentplatform.admin.service;
 
 import com.agentplatform.admin.dto.UpsertMcpServerRequest;
+import com.agentplatform.admin.dto.RequestValidation;
 import com.agentplatform.admin.entity.McpServerEntity;
 import com.agentplatform.admin.repository.McpServerRepository;
 import com.agentplatform.admin.security.SecretRefs;
@@ -92,6 +93,7 @@ public class McpServerService {
         if (req.getName() == null || req.getName().isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "name 必填");
         }
+        RequestValidation.maxLength(req.getName().trim(), "name", 128);
         if (req.getName().contains("__")) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "name 不能包含 __");
         }
@@ -109,6 +111,7 @@ public class McpServerService {
         if (req.getEndpoint() == null || req.getEndpoint().isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "endpoint 必填");
         }
+        RequestValidation.maxLength(req.getEndpoint().trim(), "endpoint", 512);
         try {
             SecretRefs.validateOrThrow(req.getAuthSecretRef());
         } catch (IllegalArgumentException ex) {

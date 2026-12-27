@@ -1,6 +1,7 @@
 package com.agentplatform.admin.service;
 
 import com.agentplatform.admin.dto.RegisterToolRequest;
+import com.agentplatform.admin.dto.RequestValidation;
 import com.agentplatform.admin.entity.ToolEntity;
 import com.agentplatform.admin.repository.ToolRepository;
 import com.agentplatform.admin.security.SecretRefs;
@@ -42,16 +43,22 @@ public class ToolRegistryService {
 
     @Transactional
     public ToolEntity register(RegisterToolRequest req) {
-        if (req.getName() == null || req.getName().isBlank()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "name 必填");
+        RequestValidation.requireText(req.getName(), "name", 128);
+        RequestValidation.maxLength(req.getEndpoint(), "endpoint", 512);
+        RequestValidation.maxLength(req.getIdempotencyKey(), "idempotencyKey", 256);
+        RequestValidation.maxLength(req.getAuthSecretRef() == null ? null : req.getAuthSecretRef().trim(), "authSecretRef", 256);
+        String type = req.getType() == null ? "http" : req.getType();
+        if (!(type.equals("http") || type.equals("builtin") || type.equals("mcp"))) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "type 仅支持 http|builtin|mcp");
         }
+        if (type.equals("http")) RequestValidation.requireText(req.getEndpoint(), "endpoint", 512);
         if (toolRepo.findByName(req.getName()).isPresent()) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "工具名已存在");
         }
         ToolEntity t = new ToolEntity();
         t.setName(req.getName());
         t.setDescription(req.getDescription() != null ? req.getDescription() : "");
-        t.setType(req.getType() != null ? req.getType() : "http");
+        t.setType(type);
         try {
             t.setSchema(req.getSchema() != null ? mapper.writeValueAsString(req.getSchema()) : "{}");
         } catch (Exception e) {
