@@ -96,6 +96,15 @@ type RunExtras struct {
 	AssertOwnership func(context.Context) error
 }
 
+// ResolveModel is shared by admission and execution so empty definitions use
+// the same configured default for both quota accounting and LLM requests.
+func (r *Runner) ResolveModel(model string) string {
+	if model != "" {
+		return model
+	}
+	return r.defaultModel
+}
+
 // Run 执行一次会话轮次。Supervisor 模式自动注入 delegate_to_*，并施加总超时/token/并发骨架。
 // budget 若非 nil 则复用（测试可注入）；否则 Supervisor 自行创建共享预算。
 func (r *Runner) Run(ctx context.Context, sessionID, agentName string, def *Definition, history []llm.Message, userMessage string, budget *planner.TokenBudget, emitter planner.Emitter, extras *RunExtras) (*planner.FinalResult, error) {
@@ -144,9 +153,7 @@ func (r *Runner) runOnce(
 	if def != nil {
 		model = def.Model
 	}
-	if model == "" {
-		model = r.defaultModel
-	}
+	model = r.ResolveModel(model)
 
 	var toolIDs []int64
 	var mcpServers []string

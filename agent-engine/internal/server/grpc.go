@@ -26,6 +26,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -157,6 +158,8 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 			model = frozen.Model
 		}
 	}
+	model = s.runner.ResolveModel(model)
+	def.Model = s.runner.ResolveModel(def.Model)
 	admittedModel := model
 	rlKey := ratelimit.Key{
 		User:  userKey,
@@ -194,7 +197,14 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 		return s.sendError(stream, sessionID, candidateRunID, 0, "LEASE_UNAVAILABLE", "Redis 租约不可用（fail-closed）: "+err.Error())
 	}
 
-	snap, _ := protojson.Marshal(req.GetDefinition())
+	snapshotDefinition := req.GetDefinition()
+	if snapshotDefinition.Model != def.Model {
+		// Freeze the resolved default for new runs while preserving the caller's
+		// protobuf. Existing blank snapshots keep their historical defaulting.
+		snapshotDefinition = proto.Clone(snapshotDefinition).(*agentpb.AgentDefinition)
+		snapshotDefinition.Model = def.Model
+	}
+	snap, _ := protojson.Marshal(snapshotDefinition)
 	hash := runstore.HashDefinition(snap)
 	initialMessages := make([]llm.Message, 0, len(req.GetHistory())+2)
 	if def.SystemPrompt != "" {
@@ -248,7 +258,7 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 		if err != nil {
 			return s.sendError(stream, sessionID, runID, 0, "DEFINITION_INVALID", "已保存的 Agent 定义无效: "+err.Error())
 		}
-		model = def.Model
+		model = s.runner.ResolveModel(def.Model)
 		if model != admittedModel {
 			return s.sendError(stream, sessionID, runID, 0, "REQUEST_CONFLICT", "并发请求已冻结其他模型，请使用相同 request_id 重试")
 		}
