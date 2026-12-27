@@ -13,6 +13,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "common.ps1")
 $Root = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 Set-Location $Root
 
@@ -31,11 +32,11 @@ Write-Host "container=$Container db=$PgDb stamp=$Stamp"
 Write-Host "start=$($started.ToString('o'))"
 
 function Invoke-Pg([string]$Sql) {
-    docker exec $Container psql -U $PgUser -d $PgDb -v ON_ERROR_STOP=1 -c $Sql
+    Invoke-DrillCommand docker @("exec", $Container, "psql", "-U", $PgUser, "-d", $PgDb, "-v", "ON_ERROR_STOP=1", "-c", $Sql)
 }
 
 # 0) 确认容器可用
-docker exec $Container pg_isready -U $PgUser -d $PgDb | Out-Host
+Invoke-DrillCommand docker @("exec", $Container, "pg_isready", "-U", $PgUser, "-d", $PgDb) | Out-Host
 
 # 1) 探针表 + 行（恢复后应仍可见）
 Invoke-Pg @"
@@ -49,14 +50,15 @@ VALUES ('$ProbeId', 'stage-8 postgres backup drill')
 ON CONFLICT (id) DO UPDATE SET note = EXCLUDED.note, created_at = now();
 "@ | Out-Host
 
-$before = docker exec $Container psql -U $PgUser -d $PgDb -tAc "SELECT count(*) FROM aegis_backup_drill_probes WHERE id='$ProbeId';"
+$before = Invoke-DrillCommand docker @("exec", $Container, "psql", "-U", $PgUser, "-d", $PgDb, "-tAc", "SELECT count(*) FROM aegis_backup_drill_probes WHERE id='$ProbeId';")
 $before = ($before | Out-String).Trim()
+if ($before -ne "1") { throw "Backup probe was not created" }
 Write-Host "probe_before_count=$before"
 
 # 2) 备份
 $backupStart = Get-Date
-docker exec $Container pg_dump -U $PgUser -d $PgDb -Fc -f $DumpInContainer
-docker cp "${Container}:${DumpInContainer}" $DumpHost
+Invoke-DrillCommand docker @("exec", $Container, "pg_dump", "-U", $PgUser, "-d", $PgDb, "-Fc", "-f", $DumpInContainer) | Out-Host
+Invoke-DrillCommand docker @("cp", "${Container}:${DumpInContainer}", $DumpHost) | Out-Host
 $backupSec = [math]::Round(((Get-Date) - $backupStart).TotalSeconds, 2)
 $dumpSize = (Get-Item $DumpHost).Length
 Write-Host "backup_ok path=$DumpHost size_bytes=$dumpSize elapsed_sec=$backupSec"
@@ -70,16 +72,17 @@ if ($SkipRestore) {
 } else {
     # 3) 模拟丢失
     Invoke-Pg "DELETE FROM aegis_backup_drill_probes WHERE id='$ProbeId';" | Out-Host
-    $missing = docker exec $Container psql -U $PgUser -d $PgDb -tAc "SELECT count(*) FROM aegis_backup_drill_probes WHERE id='$ProbeId';"
+    $missing = Invoke-DrillCommand docker @("exec", $Container, "psql", "-U", $PgUser, "-d", $PgDb, "-tAc", "SELECT count(*) FROM aegis_backup_drill_probes WHERE id='$ProbeId';")
     $probeMissingCheck = ($missing | Out-String).Trim()
+    if ($probeMissingCheck -ne "0") { throw "Backup probe deletion failed" }
     Write-Host "probe_after_delete_count=$probeMissingCheck (expect 0)"
 
     # 4) 恢复（--clean：演练库可接受）
     $restoreStart = Get-Date
-    docker exec $Container pg_restore -U $PgUser -d $PgDb --clean --if-exists $DumpInContainer
+    Invoke-DrillCommand docker @("exec", $Container, "pg_restore", "-U", $PgUser, "-d", $PgDb, "--exit-on-error", "--clean", "--if-exists", $DumpInContainer) | Out-Host
     $restoreSec = [math]::Round(((Get-Date) - $restoreStart).TotalSeconds, 2)
 
-    $after = docker exec $Container psql -U $PgUser -d $PgDb -tAc "SELECT count(*) FROM aegis_backup_drill_probes WHERE id='$ProbeId';"
+    $after = Invoke-DrillCommand docker @("exec", $Container, "psql", "-U", $PgUser, "-d", $PgDb, "-tAc", "SELECT count(*) FROM aegis_backup_drill_probes WHERE id='$ProbeId';")
     $after = ($after | Out-String).Trim()
     Write-Host "probe_after_restore_count=$after elapsed_sec=$restoreSec"
     $pass = ($after -eq "1")
