@@ -153,21 +153,11 @@ func markInboxFailed(ctx context.Context, tx pgx.Tx, messageID, errMsg string) e
 func upsertDocument(ctx context.Context, tx pgx.Tx, msg *message.DocIngest) (int64, error) {
 	var docID int64
 	err := tx.QueryRow(ctx, `
-		SELECT id FROM kb_documents WHERE kb_id = $1 AND external_id = $2`,
-		msg.KBID, msg.ExternalID).Scan(&docID)
-	if err == nil {
-		_, err = tx.Exec(ctx, `
-			UPDATE kb_documents
-			SET title = $2, source = $3, status = 'processing'
-			WHERE id = $1`, docID, msg.Title, msg.Source)
-		return docID, err
-	}
-	if err != pgx.ErrNoRows {
-		return 0, err
-	}
-	err = tx.QueryRow(ctx, `
 		INSERT INTO kb_documents (kb_id, title, source, status, external_id)
 		VALUES ($1, $2, $3, 'processing', $4)
+		ON CONFLICT (kb_id, external_id)
+		WHERE external_id IS NOT NULL AND external_id <> ''
+		DO UPDATE SET title = EXCLUDED.title, source = EXCLUDED.source, status = 'processing'
 		RETURNING id`,
 		msg.KBID, msg.Title, msg.Source, msg.ExternalID,
 	).Scan(&docID)
