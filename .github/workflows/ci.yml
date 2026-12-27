@@ -106,6 +106,96 @@ jobs:
       - name: Verify
         run: mvn --batch-mode --no-transfer-progress verify
 
+  console:
+    name: Console
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: agent-console
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: agent-console/package-lock.json
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Test streaming contracts
+        run: npm test
+      - name: Build and verify committed assets
+        run: |
+          npm run build
+          git diff --exit-code -- ../agent-admin/src/main/resources/static
+
+  postgres-contracts:
+    name: PostgreSQL Contracts
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.1-pg16
+        env:
+          POSTGRES_USER: verify
+          POSTGRES_PASSWORD: ci-verification-only
+          POSTGRES_DB: aegis_verify
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U verify -d aegis_verify"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      INGEST_TEST_POSTGRES_DSN: postgres://verify:ci-verification-only@localhost:5432/aegis_verify?sslmode=disable
+      RAG_TEST_POSTGRES_DSN: postgres://verify:ci-verification-only@localhost:5432/aegis_verify?sslmode=disable
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: agent-engine/go.mod
+          cache-dependency-path: |
+            agent-engine/go.sum
+            agent-ingest/go.sum
+      - name: Setup Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+      - name: Engine ownership and persistence contracts
+        working-directory: agent-engine
+        run: go test -race -tags=integration ./internal/runstore/ ./internal/rag/ -count=1 -v
+      - name: Ingest generation and transaction contracts
+        working-directory: agent-ingest
+        run: go test -race -tags=integration ./internal/store/ -count=1 -v
+      - name: Admin outbox and concurrent publication contracts
+        working-directory: agent-admin
+        run: >-
+          mvn --batch-mode --no-transfer-progress -Ppostgres-it
+          -Daegis.test.jdbc-url=jdbc:postgresql://localhost:5432/aegis_verify
+          -Daegis.test.db-user=verify
+          -Daegis.test.db-password=ci-verification-only verify
+
+  drill-contracts:
+    name: Drill Failure Contracts
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Compose interpolation and credential boundaries
+        shell: pwsh
+        run: ./scripts/drills/tests/compose-config.tests.ps1
+      - name: Native failures and positive controls
+        shell: pwsh
+        run: ./scripts/drills/tests/native-failures.tests.ps1
+
   compose-config:
     name: Docker Compose Config
     runs-on: ubuntu-latest

@@ -47,8 +47,8 @@ up:
 down:
 	docker compose -f deploy/docker-compose.yml down
 
-.PHONY: test test-go test-java test-integration verify
-test: test-go test-java
+.PHONY: test test-go test-java test-console test-integration verify
+test: test-go test-java test-console
 
 test-go:
 	cd agent-engine && go test ./...
@@ -57,13 +57,17 @@ test-go:
 test-java:
 	cd agent-admin && mvn --batch-mode --no-transfer-progress test
 
-# Postgres Testcontainers 等；需本机 Docker。默认 CI 不跑。
+test-console:
+	cd agent-console && npm ci && npm test && npm run build
+
+# 需 Docker 与专用 pgvector 验证库，环境变量见项目验证技能。
 test-integration:
-	cd agent-engine && go test -tags=integration ./internal/runstore/ -count=1 -v
+	cd agent-engine && go test -race -tags=integration ./internal/runstore/ ./internal/rag/ -count=1 -v
+	cd agent-ingest && go test -race -tags=integration ./internal/store/ -count=1 -v
 
 verify:
-	cd agent-console && npm run build
-	cd agent-engine && gofmt -l . && go vet ./... && go test ./...
-	cd agent-ingest && gofmt -l . && go vet ./... && go test ./...
+	cd agent-console && npm ci && npm test && npm run build
+	cd agent-engine && test -z "$$(gofmt -l .)" && go vet ./... && go test -race -count=1 ./...
+	cd agent-ingest && test -z "$$(gofmt -l .)" && go vet ./... && go test -race -count=1 ./...
 	cd agent-admin && mvn --batch-mode --no-transfer-progress verify
 	docker compose -f deploy/docker-compose.yml config --quiet
