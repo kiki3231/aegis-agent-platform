@@ -9,13 +9,19 @@ param(
     [string]$Victim = $(if ($env:AEGIS_DRILL_ENGINE) { $env:AEGIS_DRILL_ENGINE } else { "ap-engine-a" }),
     [string]$Survivor = $(if ($env:AEGIS_DRILL_SURVIVOR) { $env:AEGIS_DRILL_SURVIVOR } else { "ap-engine-b" }),
     [string]$Postgres = $(if ($env:AEGIS_DRILL_POSTGRES) { $env:AEGIS_DRILL_POSTGRES } else { "ap-postgres" }),
+    [string]$PgUser = $(if ($env:POSTGRES_USER) { $env:POSTGRES_USER } else { "agent" }),
+    [string]$PgDb = $(if ($env:POSTGRES_DB) { $env:POSTGRES_DB } else { "agent_platform" }),
     [string]$LbAddr = $(if ($env:AEGIS_ENGINE_LB_GRPC) { $env:AEGIS_ENGINE_LB_GRPC } else { "127.0.0.1:50050" }),
+    [ValidateRange(0.001, 86400)]
     [double]$ThresholdSec = 30,
+    [ValidateRange(1, 86400)]
     [int]$PollTimeoutSec = 180,
+    [ValidateRange(1, 60000)]
     [int]$PollIntervalMs = 500
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "common.ps1")
 $Root = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 Set-Location $Root
 
@@ -28,15 +34,17 @@ Write-Host "Victim=$Victim Survivor=$Survivor Postgres=$Postgres ThresholdSec=$T
 
 function Get-RunStatus([string]$RunId) {
     $q = "SELECT status FROM agent_runs WHERE id='$RunId';"
-    $out = docker exec $Postgres psql -U agent -d agent_platform -tAc $q 2>&1
+    $out = Invoke-DrillCommand docker @("exec", $Postgres, "psql", "-U", $PgUser, "-d", $PgDb, "-tAc", $q)
     return ($out | Out-String).Trim()
 }
 
 function Start-LongRun() {
     Push-Location (Join-Path $Root "agent-engine")
     try {
-        & go run ./cmd/loadtest -addr $LbAddr -concurrency 1 -requests 1 -timeout 45s | Out-Host
-        $id = docker exec $Postgres psql -U agent -d agent_platform -tAc "SELECT id FROM agent_runs ORDER BY created_at DESC LIMIT 1;" 2>&1
+        $output = Invoke-DrillCommand go @("run", "./cmd/loadtest", "-addr", $LbAddr, "-concurrency", "1", "-requests", "1", "-timeout", "45s")
+        $output | Out-Host
+        if (($output | Out-String) -notmatch '\bok=1 fail=0\b') { throw "Seed load did not succeed" }
+        $id = Invoke-DrillCommand docker @("exec", $Postgres, "psql", "-U", $PgUser, "-d", $PgDb, "-tAc", "SELECT id FROM agent_runs ORDER BY created_at DESC LIMIT 1;")
         return ($id | Out-String).Trim()
     } finally {
         Pop-Location
@@ -44,10 +52,13 @@ function Start-LongRun() {
 }
 
 # 基线：双实例 ready
-$victimReady = (docker exec $Victim wget -qO- http://127.0.0.1:9091/readyz 2>&1 | Out-String).Trim()
-$survivorReady = (docker exec $Survivor wget -qO- http://127.0.0.1:9091/readyz 2>&1 | Out-String).Trim()
+$victimReady = (Invoke-DrillCommand docker @("exec", $Victim, "wget", "-qO-", "http://127.0.0.1:9091/readyz") | Out-String).Trim()
+$survivorReady = (Invoke-DrillCommand docker @("exec", $Survivor, "wget", "-qO-", "http://127.0.0.1:9091/readyz") | Out-String).Trim()
 Write-Host "baseline victim_readyz=$victimReady"
 Write-Host "baseline survivor_readyz=$survivorReady"
+if (-not (Test-DrillReadyResponse $victimReady) -or -not (Test-DrillReadyResponse $survivorReady)) {
+    throw "Both engines must be ready before measuring recovery"
+}
 
 # 制造一笔可观察的 run（终态亦可：随后人工/脚本可扩展为卡住的 HITL；本批测「杀后扫描续跑或新请求可达」）
 Write-Host "Seeding a Chat via LB to ensure DB has runs..."
@@ -74,18 +85,24 @@ ON CONFLICT (run_id, checkpoint_seq) DO NOTHING;
 "@
 $sqlPath = Join-Path $env:TEMP "kill-owner-rto-$DrillTs.sql"
 [System.IO.File]::WriteAllText($sqlPath, $insert)
-Get-Content -Raw -Encoding UTF8 $sqlPath | docker exec -i $Postgres psql -U agent -d agent_platform -v ON_ERROR_STOP=1 | Out-Host
+try {
+    Get-Content -LiteralPath $sqlPath -Raw -Encoding UTF8 | docker exec -i $Postgres psql -U $PgUser -d $PgDb -v ON_ERROR_STOP=1 | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "Synthetic run setup failed with exit code $LASTEXITCODE" }
+} finally {
+    Remove-Item -LiteralPath $sqlPath -ErrorAction SilentlyContinue
+}
 $synStatus = Get-RunStatus $syntheticId
 Write-Host "synthetic_run_id=$syntheticId status=$synStatus"
-if ($synStatus -notmatch 'RUNNING|RECOVERING') {
+if ($synStatus -notmatch '^(RUNNING|RECOVERING)$') {
     throw "synthetic run insert failed (status='$synStatus'); abort before kill"
 }
 
 $killAt = Get-Date
 Write-Host "kill_at=$($killAt.ToString('o'))"
-docker stop $Victim | Out-Null
+Invoke-DrillCommand docker @("stop", $Victim) | Out-Null
 Write-Host "Stopped $Victim"
 
+try {
 $terminal = $false
 $finalStatus = ""
 $deadline = $killAt.AddSeconds($PollTimeoutSec)
@@ -99,6 +116,9 @@ while ((Get-Date) -lt $deadline) {
 }
 $doneAt = Get-Date
 $elapsedSec = [math]::Round(($doneAt - $killAt).TotalSeconds, 3)
+} finally {
+    Invoke-DrillCommand docker @("start", $Victim) | Out-Null
+}
 
 $pass = $false
 $verdict = "FAIL"
@@ -114,9 +134,6 @@ if (-not $terminal) {
     $pass = $true  # 功能达成但超过口头 30s；据实记录
     $reason = "terminal=$finalStatus but RTO ${elapsedSec}s > threshold ${ThresholdSec}s — revise claims"
 }
-
-# 恢复 victim 便于后续联调
-docker start $Victim | Out-Null
 
 $recordPath = Join-Path $RecordDir "kill-owner-rto-$DrillTs.md"
 $md = @"
