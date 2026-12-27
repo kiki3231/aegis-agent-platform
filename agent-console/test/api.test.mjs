@@ -1,0 +1,70 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+import ts from 'typescript';
+
+const source = await readFile(new URL('../src/api.ts', import.meta.url), 'utf8');
+const { outputText } = ts.transpileModule(source, {
+  compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 },
+});
+const { api } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`);
+
+function response(chunks) {
+  const encoder = new TextEncoder();
+  return new Response(new ReadableStream({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
+      controller.close();
+    },
+  }), { headers: { 'Content-Type': 'text/event-stream' } });
+}
+
+async function stream(t, chunks) {
+  t.mock.method(globalThis, 'fetch', async () => response(chunks));
+  const events = [];
+  await api.streamChat('test-token', { agentId: 1, message: 'hello' }, {
+    onEvent(event) { events.push(event); },
+  });
+  return events;
+}
+
+test('streamChat keeps an event ID that follows its data', async (t) => {
+  const events = await stream(t, ['event:token\ndata:{"content":"hello"}\nid:7\n\n',
+    'event:done\ndata:{"final_answer":"hello"}\nid:8\n\n']);
+  assert.deepEqual(events, [
+    { type: 'token', seq: 7, raw: '{"content":"hello"}' },
+    { type: 'done', seq: 8, raw: '{"final_answer":"hello"}' },
+  ]);
+});
+
+test('streamChat dispatches multiline data once after the complete frame', async (t) => {
+  const events = await stream(t, ['event:done\nid:8\ndata:{"final_answer":\ndata:"hello"}\n\n']);
+  assert.deepEqual(events, [{ type: 'done', seq: 8, raw: '{"final_answer":\n"hello"}' }]);
+});
+
+test('streamChat parses chunked CRLF and preserves data whitespace', async (t) => {
+  const events = await stream(t, ['event:done\r', '\nid:9\r', '\ndata:  complete  \r', '\n\r', '\n']);
+  assert.deepEqual(events, [{ type: 'done', seq: 9, raw: ' complete  ' }]);
+});
+
+test('streamChat reports a stream that ends before a terminal event', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => response(['event:token\nid:1\ndata:{"content":"partial"}\n\n']));
+  await assert.rejects(api.streamChat('test-token', { agentId: 1, message: 'hello' }, {
+    onEvent() {},
+  }), /SSE|流|中断/);
+});
+
+test('streamChat accepts an error event as a terminal response', async (t) => {
+  assert.deepEqual(await stream(t, ['event:error\ndata:{"code":"OVERLOADED"}\n\n']), [
+    { type: 'error', seq: undefined, raw: '{"code":"OVERLOADED"}' },
+  ]);
+});
+
+test('streamChat discards a frame without its terminating blank line', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => response(['event:done\nid:3\ndata:{"final_answer":"truncated"}']));
+  const events = [];
+  await assert.rejects(api.streamChat('test-token', { agentId: 1, message: 'hello' }, {
+    onEvent(event) { events.push(event); },
+  }), /SSE|流|中断/);
+  assert.deepEqual(events, []);
+});
