@@ -300,6 +300,7 @@ func (r *ReactLoop) Run(ctx context.Context, opts Options, tools []*tool.Tool, h
 			totalUsage.PromptTokens += resp.Usage.PromptTokens
 			totalUsage.CompletionTokens += resp.Usage.CompletionTokens
 			totalUsage.TotalTokens += resp.Usage.TotalTokens
+			opts.TokenBudget.Add(resp.Usage.TotalTokens)
 			finalAnswer = resp.Content
 			iter = maxIter
 			step = StepDone
