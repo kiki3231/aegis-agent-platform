@@ -68,3 +68,30 @@ test('streamChat discards a frame without its terminating blank line', async (t)
   }), /SSE|流|中断/);
   assert.deepEqual(events, []);
 });
+
+test('registerTool sends the schema editor JSON as an object', async (t) => {
+  let requestBody;
+  t.mock.method(globalThis, 'fetch', async (_path, init) => {
+    requestBody = JSON.parse(init.body);
+    return Response.json({ id: 10, name: 'lookup' });
+  });
+  await api.registerTool('test-token', {
+    name: 'lookup', description: 'Look up a record', type: 'http',
+    schema: '{"type":"object","properties":{"id":{"type":"string"}}}',
+    timeoutMs: 10000, requiresConfirmation: false, readOnly: true,
+  });
+  assert.deepEqual(requestBody.schema, {
+    type: 'object', properties: { id: { type: 'string' } },
+  });
+});
+
+test('registerTool rejects schema values that are not JSON objects before sending', async (t) => {
+  const fetchMock = t.mock.method(globalThis, 'fetch', async () => Response.json({}));
+  for (const schema of ['not-json', 'null', '[]', '"string"', '7']) {
+    await assert.rejects(async () => api.registerTool('test-token', {
+      name: 'lookup', description: '', type: 'http', schema,
+      timeoutMs: 10000, requiresConfirmation: false, readOnly: true,
+    }), /[Ss]chema|JSON/);
+  }
+  assert.equal(fetchMock.mock.callCount(), 0);
+});
