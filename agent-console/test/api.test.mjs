@@ -7,7 +7,7 @@ const source = await readFile(new URL('../src/api.ts', import.meta.url), 'utf8')
 const { outputText } = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 },
 });
-const { api } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`);
+const { api, loadAuth, hasRole } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`);
 
 function response(chunks) {
   const encoder = new TextEncoder();
@@ -94,4 +94,31 @@ test('registerTool rejects schema values that are not JSON objects before sendin
     }), /[Ss]chema|JSON/);
   }
   assert.equal(fetchMock.mock.callCount(), 0);
+});
+
+test('loadAuth rejects malformed persisted sessions before rendering role-dependent pages', (t) => {
+  let raw;
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true, value: { getItem: () => raw },
+  });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original);
+    else delete globalThis.localStorage;
+  });
+  for (const value of [
+    null, [], { token: 't', username: 'u' },
+    { token: 1, username: 'u', roles: [] },
+    { token: 't', username: {}, roles: [] },
+    { token: 't', username: 'u', roles: 'ADMIN' },
+    { token: 't', username: 'u', roles: [null] },
+    { token: 't', username: 'u', roles: ['UNKNOWN'] },
+  ]) {
+    raw = JSON.stringify(value);
+    assert.equal(loadAuth(), null, raw);
+  }
+  raw = '{"token":"t","username":"u","roles":["DEVELOPER"]}';
+  const valid = loadAuth();
+  assert.deepEqual(valid, { token: 't', username: 'u', roles: ['DEVELOPER'] });
+  assert.equal(hasRole(valid, 'DEVELOPER'), true);
 });
