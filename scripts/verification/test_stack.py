@@ -52,6 +52,38 @@ class StackContractTests(unittest.TestCase):
                 stack.cleanup(state, Path("unused.json"))
             mutation.assert_not_called()
 
+    def test_wrong_network_ownership_prevents_all_container_deletion(self):
+        state = self.state()
+        inspections = [{"Id": "container-" + str(index)} for index in range(len(stack.SERVICES))]
+        inspections.append(ValueError("wrong network label"))
+        with mock.patch.object(stack, "inspect_owned", side_effect=inspections), mock.patch.object(stack, "run") as mutation:
+            with self.assertRaisesRegex(ValueError, "network label"):
+                stack.cleanup(state, Path("unused.json"))
+            mutation.assert_not_called()
+
+    def test_all_services_are_labelled_and_publish_only_dynamic_loopback_ports(self):
+        state = self.state()
+        state["project"] = "test-project"
+        document = stack.compose_document(state, Path.cwd(), Path.cwd())
+        self.assertNotIn("volumes", document)
+        self.assertEqual(document["networks"]["verification"]["labels"], {stack.LABEL: state["id"]})
+        for service in document["services"].values():
+            self.assertEqual(service["labels"], {stack.LABEL: state["id"]})
+            for binding in service["ports"]:
+                self.assertEqual(binding["host_ip"], "127.0.0.1")
+                self.assertEqual(binding["published"], "0")
+            for binding in service.get("volumes", []):
+                self.assertEqual(binding["type"], "bind")
+                self.assertTrue(binding["read_only"])
+
+    def test_observed_wildcard_port_is_refused(self):
+        state = self.state()
+        state["ports"] = {}
+        details = {"NetworkSettings": {"Ports": {"5432/tcp": [{"HostIp": "0.0.0.0", "HostPort": "5432"}]}}}
+        with mock.patch.object(stack, "inspect_owned", return_value=details):
+            with self.assertRaisesRegex(ValueError, "loopback-only"):
+                stack.resolve_ports(state)
+
     def test_repeated_cleanup_is_safe(self):
         state = self.state()
         with tempfile.TemporaryDirectory() as directory, mock.patch.object(stack, "inspect_owned", return_value=None), mock.patch.object(stack, "run") as mutation:
