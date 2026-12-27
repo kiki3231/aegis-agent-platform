@@ -24,9 +24,15 @@ export function loadAuth(): AuthSession | null {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as AuthSession;
-    if (!parsed.token || !parsed.username) return null;
-    return parsed;
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed === null || typeof parsed !== 'object') return null;
+    const session = parsed as Record<string, unknown>;
+    if (typeof session.token !== 'string' || !session.token.trim()
+      || typeof session.username !== 'string' || !session.username.trim()
+      || !Array.isArray(session.roles)
+      || !session.roles.every((role): role is Role =>
+        role === 'ADMIN' || role === 'DEVELOPER' || role === 'VIEWER')) return null;
+    return { token: session.token, username: session.username, roles: session.roles };
   } catch {
     return null;
   }
