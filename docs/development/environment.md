@@ -3,7 +3,7 @@
 ## 必需工具
 
 - Git 2.45+
-- Go 1.25.x，以 `agent-engine/go.mod` 为准
+- Go 1.26.12 或同一受支持系列的更高安全补丁，以两个模块的 `go.mod` 为准
 - JDK 17
 - Maven 3.9+
 - Docker Engine / Docker Desktop 25+
