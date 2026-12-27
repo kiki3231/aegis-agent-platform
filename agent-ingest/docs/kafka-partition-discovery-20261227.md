@@ -13,25 +13,34 @@
 
 ## 修复
 
-为消费 Reader 启用 `WatchPartitionChanges`，沿用库的五秒轮询默认值。保留现有消费者组、起始 offset、同步提交与处理失败重试语义。新主题分区就绪或主题扩容后，消费者会重新分配并继续处理。
+第一轮为消费 Reader 启用 `WatchPartitionChanges`，沿用库的五秒轮询默认值。该修改解决已有主题扩容，最终空栈验证发现冷启动仍会进入零分区分配。
+
+进一步检查 `kafka-go v0.4.49` 的 `Generation.partitionWatcher`，发现它在分组完成后另行读取一次分区数量作为监测基线。空分配后若主题恰好建立，watcher 基线已经是三个分区，此后分区数保持不变，无法发现此前的分配结果遗漏了这些分区。
+
+最终实现让已启动的 Runner 只读等待主题 metadata，确认主题存在、分区非空且各分区 leader 可用后才构建 Reader 并加入消费组。等待不会创建主题，支持上下文取消和 Close，临时网络及 Kafka 可重试错误继续等待，鉴权、非法主题及其他永久错误向进程传递。专用 metadata transport 由适配器拥有并清理。后续分区扩容仍使用分区监测机制。现有消费者组、起始 offset、同步提交与处理失败重试语义保持兼容。
 
 ## 验证
 
-新增配置回归测试，直接检查实际 Reader 配置。新增 `kafkaintegration` 标签的真实 Kafka 测试，先消费分区 0，再将同一主题扩容为两个分区，仅向新增分区 1 写入消息，要求 25 秒内收到。
+新增配置及 metadata 就绪、永久错误、网络重试、并发取消和资源关闭回归测试。`kafkaintegration` 包含两个真实 Kafka 测试。
+
+- 启动 Runner 后等待两秒，证明主题仍不存在，再由外部创建主题、写入消息，核对 handler 收到内容且 Kafka 持久提交 offset 为 1。
+- 先消费分区 0，再将同一主题扩容为两个分区，仅向新增分区 1 写入消息，要求 25 秒内收到。
 
 | 检查 | 修改前 | 修改后 |
 | --- | --- | --- |
 | Reader 配置回归测试 | 失败，未启用分区监测 | 通过 |
 | 真实 Kafka 新分区消息 | 25 秒超时失败 | 5.28 秒收到并通过 |
+| 先启动 Runner 后创建主题 | 原 Reader 提前触发建主题，2.08 秒断言失败 | 3.13 秒内验证主题未创建、外部创建、消费及持久 offset |
+| 保留已有主题扩容回归 | 第一轮通过 | 最终实现 5.19 秒通过 |
 | `go test -race ./...` | 已有基线通过 | 通过 |
 | `go vet ./...` | 已有基线通过 | 通过 |
 
 本轮环境为 Go 1.26.4、Kafka 3.7.2、Docker 29.6.1，消费者测试二进制以 `GOOS=linux GOARCH=amd64 CGO_ENABLED=0` 构建，在隔离栈网络内运行。每次测试创建唯一主题与消费者组，测试结束删除该主题。临时测试容器带本轮资源标签，并使用 `--rm` 自动移除。原故障消费者没有被重启，保留了初始现场。
 
 ```sh
-KAFKA_TEST_BROKERS=kafka:9092 go test -tags kafkaintegration ./internal/consumer -run TestRunnerDiscoversNewKafkaPartitions -count=1 -v
+KAFKA_TEST_BROKERS=kafka:9092 go test -tags kafkaintegration ./internal/consumer -count=1 -v
 ```
 
 此命令应在一次性 Kafka 的容器网络内执行，或使用能解析 broker advertised listener 的隔离测试环境。显式选择 `kafkaintegration` 却未提供 broker 时会失败。
 
-原始日志保存在本轮 evidence 目录的 `partition-discovery-red.log` 和 `partition-discovery-green.log`。该测试证明已分配消费者能够发现后续新增分区。完整 Admin 入队到摄取完成的冷启动闭环仍由最终精确提交版本的整栈验收覆盖。
+原始日志包含第一轮 `partition-discovery-red.log`、`partition-discovery-green.log` 和最终 `cold-start-red.log`、`cold-start-green.log`。最终两种回归覆盖了主题晚于消费者启动与已有主题扩容。完整 Admin 自动建主题到摄取完成的冷启动闭环仍由下一次精确提交版本的整栈验收覆盖。
