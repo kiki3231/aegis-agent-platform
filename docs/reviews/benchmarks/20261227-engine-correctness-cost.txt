@@ -105,4 +105,3 @@ BenchmarkConsumeStreamNew-32    	    2593	    110780 ns/op	   98760 B/op	     65
 BenchmarkConsumeStreamNew-32    	    2338	    112281 ns/op	   98760 B/op	     652 allocs/op
 PASS
 ok  	github.com/agent-platform/agent-engine/internal/llm	3.845s
-
