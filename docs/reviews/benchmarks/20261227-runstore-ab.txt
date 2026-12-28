@@ -1,0 +1,320 @@
+Aegis runstore A/B, 2026-12-27 UTC
+Baseline implementation ce0ccc63175a38f3774657171dbf3a26be5b334f
+Candidate implementation c5f9a2029efdc18319b7fb2c884f27328c580f96
+Benchmark fixture includes positive-owner scenario from commit 4d9ba28.
+Both binaries Go1.26.4 windows/amd64, i9-13900HX, local Docker PostgreSQL.
+Each round 100 batches x32 events. Fixture validates row count, status, sequence and token.
+
+SERIES owned, GOMAXPROCS=2, alternating baseline/candidate
+round=1 implementation=before
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/runstore
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkPostgresAppendOwnedBatch32-2   	     100	   3887830 ns/op	      8231 events/s	   21020 B/op	     200 allocs/op
+PASS
+round=1 implementation=after
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/runstore
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkPostgresAppendOwnedBatch32-2   	     100	   2118276 ns/op	     15107 events/s	   20777 B/op	     190 allocs/op
+PASS
+round=2 implementation=before
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/runstore
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkPostgresAppendOwnedBatch32-2   	     100	   3125914 ns/op	     10237 events/s	   21020 B/op	     200 allocs/op
+PASS
+round=2 implementation=after
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/runstore
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkPostgresAppendOwnedBatch32-2   	     100	   1639428 ns/op	     19519 events/s	   20778 B/op	     190 allocs/op
+PASS
+round=3 implementation=before
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/runstore
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkPostgresAppendOwnedBatch32-2   	     100	   2992189 ns/op	     10695 events/s	   21020 B/op	     200 allocs/op
+PASS
+round=3 implementation=after
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/runstore
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkPostgresAppendOwnedBatch32-2   	     100	   1827770 ns/op	     17508 events/s	   20777 B/op	     190 allocs/op
+PASS
+round=4 implementation=before
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/runstore
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkPostgresAppendOwnedBatch32-2   	     100	   3786235 ns/op	      8452 events/s	   21022 B/op	     200 allocs/op
+PASS
+round=4 implementation=after
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/runstore
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkPostgresAppendOwnedBatch32-2   	     100	   2105617 ns/op	     15197 events/s	   20778 B/op	     190 allocs/op
+PASS
+round=5 implementation=before
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/runstore
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkPostgresAppendOwnedBatch32-2   	     100	   3197220 ns/op	     10009 events/s	   21020 B/op	     200 allocs/op
+PASS
+round=5 implementation=after
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/runstore
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkPostgresAppendOwnedBatch32-2   	     100	   1569033 ns/op	     20395 events/s	   20777 B/op	     190 allocs/op
+PASS
+
+SERIES quiet, GOMAXPROCS=2, alternating baseline/candidate
+round=1 implementation=before
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/runstore
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkPostgresAppendBatch32-2   	     100	   2995928 ns/op	     10681 events/s	   21027 B/op	     200 allocs/op
+PASS
+round=1 implementation=after
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/runstore
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkPostgresAppendBatch32-2   	     100	   1869548 ns/op	     17116 events/s	   20782 B/op	     190 allocs/op
+PASS
+round=2 implementation=before
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/runstore
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkPostgresAppendBatch32-2   	     100	   4267911 ns/op	      7498 events/s	   21027 B/op	     200 allocs/op
+PASS
+round=2 implementation=after
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/runstore
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkPostgresAppendBatch32-2   	     100	   1824376 ns/op	     17540 events/s	   20782 B/op	     190 allocs/op
+PASS
+round=3 implementation=before
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/runstore
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkPostgresAppendBatch32-2   	     100	   2800675 ns/op	     11426 events/s	   21026 B/op	     200 allocs/op
+PASS
+round=3 implementation=after
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/runstore
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkPostgresAppendBatch32-2   	     100	   1457480 ns/op	     21956 events/s	   20782 B/op	     190 allocs/op
+PASS
+round=4 implementation=before
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/runstore
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkPostgresAppendBatch32-2   	     100	   3224451 ns/op	      9924 events/s	   21024 B/op	     200 allocs/op
+PASS
+round=4 implementation=after
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/runstore
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkPostgresAppendBatch32-2   	     100	   1502014 ns/op	     21305 events/s	   20782 B/op	     190 allocs/op
+PASS
+round=5 implementation=before
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/runstore
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkPostgresAppendBatch32-2   	     100	   3129942 ns/op	     10224 events/s	   21025 B/op	     200 allocs/op
+PASS
+round=5 implementation=after
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/runstore
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkPostgresAppendBatch32-2   	     100	   1701593 ns/op	     18806 events/s	   20783 B/op	     190 allocs/op
+PASS
+
+SERIES resource-contention, prior run during simultaneous verification/build pressure
+These samples are preserved and are not the controlled primary performance estimate.
+round=1 implementation=before
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/runstore
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkPostgresAppendBatch32-32    	     100	  13948414 ns/op	      2294 events/s	   21024 B/op	     200 allocs/op
+PASS
+round=1 implementation=after
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/runstore
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkPostgresAppendBatch32-32    	     100	  16423205 ns/op	      1948 events/s	   20783 B/op	     190 allocs/op
+PASS
+round=2 implementation=before
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/runstore
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkPostgresAppendBatch32-32    	     100	  30555416 ns/op	      1047 events/s	   21024 B/op	     200 allocs/op
+PASS
+round=2 implementation=after
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/runstore
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkPostgresAppendBatch32-32    	     100	   7154809 ns/op	      4473 events/s	   20782 B/op	     190 allocs/op
+PASS
+round=3 implementation=before
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/runstore
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkPostgresAppendBatch32-32    	     100	  16127983 ns/op	      1984 events/s	   21024 B/op	     200 allocs/op
+PASS
+round=3 implementation=after
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/runstore
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkPostgresAppendBatch32-32    	     100	   6034647 ns/op	      5303 events/s	   20783 B/op	     190 allocs/op
+PASS
+round=4 implementation=before
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/runstore
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkPostgresAppendBatch32-32    	     100	  12221086 ns/op	      2618 events/s	   21024 B/op	     200 allocs/op
+PASS
+round=4 implementation=after
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/runstore
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkPostgresAppendBatch32-32    	     100	   6584145 ns/op	      4860 events/s	   20782 B/op	     190 allocs/op
+PASS
+round=5 implementation=before
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/runstore
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkPostgresAppendBatch32-32    	     100	  12715348 ns/op	      2517 events/s	   21025 B/op	     200 allocs/op
+PASS
+round=5 implementation=after
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/runstore
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkPostgresAppendBatch32-32    	     100	   7212734 ns/op	      4437 events/s	   20782 B/op	     190 allocs/op
+PASS
+
+=== Final dependency recheck Go 1.26.12, candidate 8e750c8, owned token 37 ===
+{
+  "started_at": "2026-12-27T18:23:36.7195403Z",
+  "compiler": "go1.26.12 windows/amd64",
+  "baseline": "ce0ccc63175a38f3774657171dbf3a26be5b334f",
+  "candidate": "8e750c8fa62b85c8ebc2965d3f2f62588c5aaa83",
+  "GOMAXPROCS": 2,
+  "rounds": 5,
+  "batches_per_round": 100,
+  "events_per_batch": 32,
+  "fencing_token": 37,
+  "dependency_policy": "Each revision uses its committed dependencies, same Go compiler",
+  "verification_dependency_containers": 4,
+  "unrelated_running_containers": 2,
+  "environment_note": "Container names omitted from public evidence. Benchmark output unchanged."
+}
+
+--- before round 1 ---
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/runstore
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkPostgresAppendOwnedBatch32-2   	     100	   2909761 ns/op	     10997 events/s	   21020 B/op	     200 allocs/op
+PASS
+
+--- after round 1 ---
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/runstore
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkPostgresAppendOwnedBatch32-2   	     100	   1531456 ns/op	     20895 events/s	   20778 B/op	     190 allocs/op
+PASS
+
+--- before round 2 ---
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/runstore
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkPostgresAppendOwnedBatch32-2   	     100	   2819069 ns/op	     11351 events/s	   21020 B/op	     200 allocs/op
+PASS
+
+--- after round 2 ---
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/runstore
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkPostgresAppendOwnedBatch32-2   	     100	   1561284 ns/op	     20496 events/s	   20777 B/op	     190 allocs/op
+PASS
+
+--- before round 3 ---
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/runstore
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkPostgresAppendOwnedBatch32-2   	     100	   2643608 ns/op	     12105 events/s	   21020 B/op	     200 allocs/op
+PASS
+
+--- after round 3 ---
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/runstore
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkPostgresAppendOwnedBatch32-2   	     100	   1423675 ns/op	     22477 events/s	   20777 B/op	     190 allocs/op
+PASS
+
+--- before round 4 ---
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/runstore
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkPostgresAppendOwnedBatch32-2   	     100	   2823670 ns/op	     11333 events/s	   21022 B/op	     200 allocs/op
+PASS
+
+--- after round 4 ---
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/runstore
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkPostgresAppendOwnedBatch32-2   	     100	   1480354 ns/op	     21616 events/s	   20778 B/op	     190 allocs/op
+PASS
+
+--- before round 5 ---
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/runstore
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkPostgresAppendOwnedBatch32-2   	     100	   2759594 ns/op	     11596 events/s	   21020 B/op	     200 allocs/op
+PASS
+
+--- after round 5 ---
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/runstore
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkPostgresAppendOwnedBatch32-2   	     100	   1641718 ns/op	     19492 events/s	   20778 B/op	     190 allocs/op
+PASS
