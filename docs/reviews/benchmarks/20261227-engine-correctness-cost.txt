@@ -1,0 +1,107 @@
+ReAct before and after
+--- before 1 ---
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/planner
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkReactFinalAnswer-32    	  202672	      1513 ns/op	     953 B/op	      14 allocs/op
+PASS
+ok  	github.com/agent-platform/agent-engine/internal/planner	0.981s
+--- after 1 ---
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/planner
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkReactFinalAnswer-32    	  188869	      1774 ns/op	    1065 B/op	      16 allocs/op
+PASS
+ok  	github.com/agent-platform/agent-engine/internal/planner	0.899s
+--- before 2 ---
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/planner
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkReactFinalAnswer-32    	  232861	      1607 ns/op	     953 B/op	      14 allocs/op
+PASS
+ok  	github.com/agent-platform/agent-engine/internal/planner	0.926s
+--- after 2 ---
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/planner
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkReactFinalAnswer-32    	  182774	      1918 ns/op	    1066 B/op	      16 allocs/op
+PASS
+ok  	github.com/agent-platform/agent-engine/internal/planner	0.936s
+--- before 3 ---
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/planner
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkReactFinalAnswer-32    	  202549	      1513 ns/op	     953 B/op	      14 allocs/op
+PASS
+ok  	github.com/agent-platform/agent-engine/internal/planner	0.938s
+--- after 3 ---
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/planner
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkReactFinalAnswer-32    	  351816	      1108 ns/op	    1065 B/op	      16 allocs/op
+PASS
+ok  	github.com/agent-platform/agent-engine/internal/planner	0.956s
+--- before 4 ---
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/planner
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkReactFinalAnswer-32    	  203025	      1801 ns/op	     953 B/op	      14 allocs/op
+PASS
+ok  	github.com/agent-platform/agent-engine/internal/planner	0.978s
+--- after 4 ---
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/planner
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkReactFinalAnswer-32    	  137306	      2644 ns/op	    1066 B/op	      16 allocs/op
+PASS
+ok  	github.com/agent-platform/agent-engine/internal/planner	0.889s
+--- before 5 ---
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/planner
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkReactFinalAnswer-32    	  137491	      2354 ns/op	     953 B/op	      14 allocs/op
+PASS
+ok  	github.com/agent-platform/agent-engine/internal/planner	0.872s
+--- after 5 ---
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/planner
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkReactFinalAnswer-32    	  126094	      2550 ns/op	    1065 B/op	      16 allocs/op
+PASS
+ok  	github.com/agent-platform/agent-engine/internal/planner	0.774s
+
+SSE before
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/llm
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkConsumeStreamNew-32    	    2451	    105384 ns/op	   98746 B/op	     652 allocs/op
+BenchmarkConsumeStreamNew-32    	    2415	    110002 ns/op	   98744 B/op	     652 allocs/op
+BenchmarkConsumeStreamNew-32    	    2580	     97631 ns/op	   98746 B/op	     652 allocs/op
+BenchmarkConsumeStreamNew-32    	    2442	     98173 ns/op	   98744 B/op	     652 allocs/op
+BenchmarkConsumeStreamNew-32    	    2474	    105268 ns/op	   98744 B/op	     652 allocs/op
+PASS
+ok  	github.com/agent-platform/agent-engine/internal/llm	3.403s
+
+SSE after
+goos: windows
+goarch: amd64
+pkg: github.com/agent-platform/agent-engine/internal/llm
+cpu: 13th Gen Intel(R) Core(TM) i9-13900HX
+BenchmarkConsumeStreamNew-32    	    2050	    113918 ns/op	   98768 B/op	     652 allocs/op
+BenchmarkConsumeStreamNew-32    	    2132	    107377 ns/op	   98760 B/op	     652 allocs/op
+BenchmarkConsumeStreamNew-32    	    2326	    122415 ns/op	   98760 B/op	     652 allocs/op
+BenchmarkConsumeStreamNew-32    	    2593	    110780 ns/op	   98760 B/op	     652 allocs/op
+BenchmarkConsumeStreamNew-32    	    2338	    112281 ns/op	   98760 B/op	     652 allocs/op
+PASS
+ok  	github.com/agent-platform/agent-engine/internal/llm	3.845s

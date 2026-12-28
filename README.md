@@ -318,7 +318,13 @@ npm run dev   # http://localhost:5173（已代理 /api 与 /actuator 至 :8080�
 make verify
 ```
 
-会检查 `agent-engine`、`agent-ingest` 的 `gofmt` / `vet` / 单测，以及 Java `mvn verify` 和 Compose 配置。没有 Make 时：
+会检查两个 Go 模块的格式、静态分析和 race 测试，以及 Console 行为与构建、验收工具合同、Java 和 Compose 配置。PowerShell 也提供统一入口。
+
+```powershell
+pwsh -NoProfile -File scripts/verify.ps1 -CheckGeneratedAssets
+```
+
+基础命令也可分别执行。
 
 ```powershell
 Set-Location agent-engine
@@ -338,7 +344,11 @@ Set-Location ..
 docker compose -f deploy/docker-compose.yml config --quiet
 ```
 
-`gofmt -l .` 不应输出文件。GitHub Actions 额外执行 Go `-race` 与 Proto 生成物漂移检查；本机 Windows 未开 CGO 时不要把普通测试当成 race 结果。集成测试（Testcontainers）需 Docker，默认 CI 不跑：`make test-integration`。
+`gofmt -l .` 不应输出文件。本机 Windows 需要可用于 race 的 CGO 工具链，普通测试不能替代 race。GitHub Actions 运行真实 PostgreSQL、Kafka、Proto Drift 和三生态依赖公告检查。完整本机验收需要专用可丢弃数据库、broker 和 Docker，配置与隔离整栈流程见[验收技能](.agents/skills/verify-aegis/SKILL.md)。
+
+```powershell
+pwsh -NoProfile -File scripts/verify.ps1 -Integration -KafkaIntegration -Security -CheckGeneratedAssets
+```
 
 ## 文档索引
 
@@ -354,6 +364,8 @@ docker compose -f deploy/docker-compose.yml config --quiet
 | [备份恢复 Runbook](docs/runbooks/postgres-backup-restore.md) | pg_dump / restore 流程 |
 | [007–009 升级说明](docs/runbooks/message-completions-upgrade.md) | 已有库迁移、旧实例排空与回退边界 |
 | [Admin 与 Console 诊断](docs/reviews/admin-console-contracts-20261227.md) | 本轮影响范围、验证证据与兼容限制 |
+| [全项目重构报告](docs/reviews/project-wide-refactor-20261227.md) | 模块诊断、问题优先级、架构取舍和维护约束 |
+| [重构交付证据](docs/reviews/delivery-20261227.md) | 最终软件版本、独立验收、性能、远程 CI 与交付状态 |
 | [Kind 清单](deploy/k8s/README.md) | 本地可复现，非云生产 SLA |
 | [CONTRIBUTING](CONTRIBUTING.md) | 分支、提交、合并门槛 |
 
