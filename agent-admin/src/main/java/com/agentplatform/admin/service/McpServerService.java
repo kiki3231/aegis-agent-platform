@@ -1,6 +1,7 @@
 package com.agentplatform.admin.service;
 
 import com.agentplatform.admin.dto.UpsertMcpServerRequest;
+import com.agentplatform.admin.dto.RequestValidation;
 import com.agentplatform.admin.entity.McpServerEntity;
 import com.agentplatform.admin.repository.McpServerRepository;
 import com.agentplatform.admin.security.SecretRefs;
@@ -44,13 +45,13 @@ public class McpServerService {
     @Transactional
     public McpServerEntity upsert(UpsertMcpServerRequest req) {
         validate(req);
-        McpServerEntity e = repo.findByName(req.getName()).orElseGet(McpServerEntity::new);
+        Map<String, Object> authCfg = buildAuthConfig(req);
+        McpServerEntity e = repo.findByName(req.getName().trim()).orElseGet(McpServerEntity::new);
         boolean creating = e.getId() == null;
         e.setName(req.getName().trim());
         e.setTransport(normalizeTransport(req.getTransport()));
         e.setEndpoint(req.getEndpoint().trim());
         e.setStatus(normalizeStatus(req.getStatus()));
-        Map<String, Object> authCfg = buildAuthConfig(req);
         e.setAuthConfig(writeJson(authCfg, "auth_config 格式错误"));
         repo.save(e);
 
@@ -92,6 +93,7 @@ public class McpServerService {
         if (req.getName() == null || req.getName().isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "name 必填");
         }
+        RequestValidation.maxLength(req.getName().trim(), "name", 128);
         if (req.getName().contains("__")) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "name 不能包含 __");
         }
@@ -109,6 +111,7 @@ public class McpServerService {
         if (req.getEndpoint() == null || req.getEndpoint().isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "endpoint 必填");
         }
+        RequestValidation.maxLength(req.getEndpoint().trim(), "endpoint", 512);
         try {
             SecretRefs.validateOrThrow(req.getAuthSecretRef());
         } catch (IllegalArgumentException ex) {
@@ -168,6 +171,18 @@ public class McpServerService {
         }
         if (req.getAuthSecretRef() != null && !req.getAuthSecretRef().isBlank()) {
             cfg.put("auth_secret_ref", req.getAuthSecretRef().trim());
+        }
+        Object secretRef = cfg.get("auth_secret_ref");
+        if (secretRef != null) {
+            if (!(secretRef instanceof String ref)) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "auth_secret_ref 必须是字符串引用");
+            }
+            try {
+                SecretRefs.validateOrThrow(ref);
+            } catch (IllegalArgumentException e) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+            }
+            cfg.put("auth_secret_ref", ref.trim());
         }
         return cfg;
     }

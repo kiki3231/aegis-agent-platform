@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"sync"
 	"time"
 
 	"github.com/agent-platform/agent-engine/internal/llm"
@@ -90,10 +89,20 @@ func NewRunnerWith(registry *tool.Registry, loop *planner.ReactLoop, opts Runner
 
 // RunExtras 阶段 2/3 恢复与审计相关可选参数。
 type RunExtras struct {
-	Checkpoints  planner.CheckpointSink
-	Resume       *planner.ResumeState
-	FencingToken int64
-	RunID        string
+	Checkpoints     planner.CheckpointSink
+	Resume          *planner.ResumeState
+	FencingToken    int64
+	RunID           string
+	AssertOwnership func(context.Context) error
+}
+
+// ResolveModel is shared by admission and execution so empty definitions use
+// the same configured default for both quota accounting and LLM requests.
+func (r *Runner) ResolveModel(model string) string {
+	if model != "" {
+		return model
+	}
+	return r.defaultModel
 }
 
 // Run 执行一次会话轮次。Supervisor 模式自动注入 delegate_to_*，并施加总超时/token/并发骨架。
@@ -144,9 +153,7 @@ func (r *Runner) runOnce(
 	if def != nil {
 		model = def.Model
 	}
-	if model == "" {
-		model = r.defaultModel
-	}
+	model = r.ResolveModel(model)
 
 	var toolIDs []int64
 	var mcpServers []string
@@ -187,44 +194,8 @@ func (r *Runner) runOnce(
 		opts.Resume = extras.Resume
 		opts.FencingToken = extras.FencingToken
 		opts.RunID = extras.RunID
+		opts.AssertOwnership = extras.AssertOwnership
 	}
 
 	return r.loop.Run(runCtx, opts, tools, history, userMessage, emitter)
-}
-
-// ---- 会话取消管理 ----
-
-// SessionManager 跟踪运行中的会话，支持 CancelSession 主动终止。
-type SessionManager struct {
-	mu      sync.Mutex
-	cancels map[string]context.CancelFunc
-}
-
-func NewSessionManager() *SessionManager {
-	return &SessionManager{cancels: make(map[string]context.CancelFunc)}
-}
-
-// Track 注册会话取消函数，返回带取消能力的 ctx
-func (m *SessionManager) Track(ctx context.Context, sessionID string) (context.Context, func()) {
-	ctx, cancel := context.WithCancel(ctx)
-	m.mu.Lock()
-	m.cancels[sessionID] = cancel
-	m.mu.Unlock()
-	return ctx, func() {
-		m.mu.Lock()
-		delete(m.cancels, sessionID)
-		m.mu.Unlock()
-		cancel()
-	}
-}
-
-// Cancel 用户主动终止会话
-func (m *SessionManager) Cancel(sessionID string) bool {
-	m.mu.Lock()
-	cancel, ok := m.cancels[sessionID]
-	m.mu.Unlock()
-	if ok {
-		cancel()
-	}
-	return ok
 }

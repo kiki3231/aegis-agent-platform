@@ -22,15 +22,16 @@ import (
 
 // Options ReAct 循环配置
 type Options struct {
-	SessionID      string
-	RunID          string // 阶段 3：工具审计 / 幂等键关联 agent_runs
-	AgentName      string // supervisor 模式下的来源标识，单 Agent 为空
-	Model          string
-	Temperature    float64
-	SystemPrompt   string
-	MaxIterations  int
-	ConfirmTimeout time.Duration
-	TokenBudget    *TokenBudget // 多 Agent 共享预算，可为 nil
+	SessionID       string
+	RunID           string // 阶段 3：工具审计 / 幂等键关联 agent_runs
+	AgentName       string // supervisor 模式下的来源标识，单 Agent 为空
+	Model           string
+	Temperature     float64
+	SystemPrompt    string
+	MaxIterations   int
+	ConfirmTimeout  time.Duration
+	TokenBudget     *TokenBudget // 多 Agent 共享预算，可为 nil
+	AssertOwnership func(context.Context) error
 
 	// Checkpoints 可选：在 LLM/工具安全边界写入检查点（阶段 2）。
 	Checkpoints CheckpointSink
@@ -183,20 +184,17 @@ func (r *ReactLoop) Run(ctx context.Context, opts Options, tools []*tool.Tool, h
 				return nil, err
 			}
 
-			onChunk := func(c llm.StreamChunk) {
-				_ = EmitToken(ctx, emitter, opts.SessionID, opts.AgentName, c.ContentDelta)
-			}
 			llmCtx, llmSpan := otelx.Start(ctx, otelx.SpanLLMCall,
 				attribute.String("llm.model", opts.Model),
 				attribute.Int("llm.iteration", iter),
 			)
 			llmStart := time.Now()
-			resp, err := r.llmClient.Chat(llmCtx, llm.Request{
+			resp, err := r.callLLM(llmCtx, opts, llm.Request{
 				Model:       opts.Model,
 				Messages:    msgs,
 				Tools:       effectiveSchemas,
 				Temperature: opts.Temperature,
-			}, onChunk)
+			}, emitter)
 			observeLLM(err, time.Since(llmStart).Seconds())
 			otelx.End(llmSpan, err)
 			if err != nil {
@@ -226,9 +224,11 @@ func (r *ReactLoop) Run(ctx context.Context, opts Options, tools []*tool.Tool, h
 				continue
 			}
 			if resp.Content != "" {
-				_ = EmitJSON(ctx, emitter, opts.SessionID, EventThought, opts.AgentName, map[string]any{
+				if err := EmitJSON(ctx, emitter, opts.SessionID, EventThought, opts.AgentName, map[string]any{
 					"iteration": iter, "content": resp.Content,
-				})
+				}); err != nil {
+					return nil, err
+				}
 			}
 			sig := callsSignature(resp.ToolCalls)
 			if sig == lastCallSig {
@@ -288,13 +288,11 @@ func (r *ReactLoop) Run(ctx context.Context, opts Options, tools []*tool.Tool, h
 				attribute.String("llm.phase", "converge"),
 			)
 			llmStart := time.Now()
-			resp, err := r.llmClient.Chat(llmCtx, llm.Request{
+			resp, err := r.callLLM(llmCtx, opts, llm.Request{
 				Model:       opts.Model,
 				Messages:    append(msgs, convergeMessage()),
 				Temperature: opts.Temperature,
-			}, func(c llm.StreamChunk) {
-				_ = EmitToken(ctx, emitter, opts.SessionID, opts.AgentName, c.ContentDelta)
-			})
+			}, emitter)
 			observeLLM(err, time.Since(llmStart).Seconds())
 			otelx.End(llmSpan, err)
 			if err != nil {
@@ -303,6 +301,7 @@ func (r *ReactLoop) Run(ctx context.Context, opts Options, tools []*tool.Tool, h
 			totalUsage.PromptTokens += resp.Usage.PromptTokens
 			totalUsage.CompletionTokens += resp.Usage.CompletionTokens
 			totalUsage.TotalTokens += resp.Usage.TotalTokens
+			opts.TokenBudget.Add(resp.Usage.TotalTokens)
 			finalAnswer = resp.Content
 			iter = maxIter
 			step = StepDone
@@ -313,6 +312,36 @@ func (r *ReactLoop) Run(ctx context.Context, opts Options, tools []*tool.Tool, h
 	}
 }
 
+func (r *ReactLoop) callLLM(ctx context.Context, opts Options, req llm.Request, emitter Emitter) (*llm.Response, error) {
+	if err := assertOwnership(ctx, opts); err != nil {
+		return nil, err
+	}
+	streamCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	response, err := r.llmClient.Chat(streamCtx, req, func(chunk llm.StreamChunk) {
+		if streamCtx.Err() != nil {
+			return
+		}
+		if err := EmitToken(streamCtx, emitter, opts.SessionID, opts.AgentName, chunk.ContentDelta); err != nil {
+			cancel(err)
+		}
+	})
+	if cause := context.Cause(streamCtx); cause != nil {
+		return nil, cause
+	}
+	return response, err
+}
+
+func assertOwnership(ctx context.Context, opts Options) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if opts.AssertOwnership != nil {
+		return opts.AssertOwnership(ctx)
+	}
+	return nil
+}
+
 // executeCalls 并发执行本轮全部 tool_calls，返回 tool role 消息（保持原顺序）
 func (r *ReactLoop) executeCalls(ctx context.Context, opts Options, calls []llm.ToolCall, toolByName map[string]*tool.Tool, emitter Emitter) ([]llm.Message, error) {
 	results := make([]llm.Message, len(calls))
@@ -320,7 +349,10 @@ func (r *ReactLoop) executeCalls(ctx context.Context, opts Options, calls []llm.
 
 	for i, call := range calls {
 		g.Go(func() error {
-			output := r.executeOne(gctx, opts, call, toolByName, emitter)
+			output, err := r.executeOne(gctx, opts, call, toolByName, emitter)
+			if err != nil {
+				return err
+			}
 			results[i] = llm.Message{Role: "tool", Content: output, ToolCallID: call.ID}
 			return nil
 		})
@@ -334,17 +366,21 @@ func (r *ReactLoop) executeCalls(ctx context.Context, opts Options, calls []llm.
 	return results, nil
 }
 
-func (r *ReactLoop) executeOne(ctx context.Context, opts Options, call llm.ToolCall, toolByName map[string]*tool.Tool, emitter Emitter) string {
+func (r *ReactLoop) executeOne(ctx context.Context, opts Options, call llm.ToolCall, toolByName map[string]*tool.Tool, emitter Emitter) (string, error) {
+	if err := assertOwnership(ctx, opts); err != nil {
+		return "", err
+	}
 	args := json.RawMessage(call.Function.Arguments)
-	_ = EmitJSON(ctx, emitter, opts.SessionID, EventToolCall, opts.AgentName, map[string]any{
+	if err := EmitJSON(ctx, emitter, opts.SessionID, EventToolCall, opts.AgentName, map[string]any{
 		"call_id": call.ID, "tool": call.Function.Name, "arguments": args,
-	})
+	}); err != nil {
+		return "", err
+	}
 
 	t, ok := toolByName[call.Function.Name]
 	if !ok {
 		msg := fmt.Sprintf(`{"error":"工具 %s 不存在，请从可用工具中选择"}`, call.Function.Name)
-		r.emitToolResult(ctx, opts, call, msg, "工具不存在", 0, emitter)
-		return msg
+		return msg, r.emitToolResult(ctx, opts, call, msg, "工具不存在", 0, emitter)
 	}
 
 	if t.Def.RequiresConfirmation {
@@ -352,18 +388,24 @@ func (r *ReactLoop) executeOne(ctx context.Context, opts Options, call llm.ToolC
 		if timeout <= 0 {
 			timeout = 60 * time.Second
 		}
-		_ = EmitJSON(ctx, emitter, opts.SessionID, EventConfirmRequest, opts.AgentName, map[string]any{
-			"call_id": call.ID, "tool": call.Function.Name, "arguments": args,
-			"timeout_seconds": int(timeout.Seconds()),
+		decision, err := r.confirmHub.request(ctx, opts.SessionID, call.ID, timeout, func() error {
+			return EmitJSON(ctx, emitter, opts.SessionID, EventConfirmRequest, opts.AgentName, map[string]any{
+				"call_id": call.ID, "tool": call.Function.Name, "arguments": args,
+				"timeout_seconds": int(timeout.Seconds()),
+			})
 		})
-		decision := r.confirmHub.Wait(ctx, opts.SessionID, call.ID, timeout)
+		if err != nil {
+			return "", err
+		}
 		if !decision.Approved {
 			msg := fmt.Sprintf(`{"denied":true,"reason":%q}`, "用户拒绝执行: "+decision.Reason)
-			r.emitToolResult(ctx, opts, call, msg, "用户拒绝", 0, emitter)
-			return msg
+			return msg, r.emitToolResult(ctx, opts, call, msg, "用户拒绝", 0, emitter)
 		}
 	}
 
+	if err := assertOwnership(ctx, opts); err != nil {
+		return "", err
+	}
 	// span 不含工具参数原文（避免密钥进入 trace）
 	toolCtx, toolSpan := otelx.Start(ctx, otelx.SpanToolCall,
 		attribute.String("tool.name", call.Function.Name),
@@ -388,12 +430,11 @@ func (r *ReactLoop) executeOne(ctx context.Context, opts Options, call llm.ToolC
 	if res.Err != nil {
 		errStr = res.Err.Error()
 	}
-	r.emitToolResult(ctx, opts, call, res.Output, errStr, res.DurationMs, emitter)
-	return res.Output
+	return res.Output, r.emitToolResult(ctx, opts, call, res.Output, errStr, res.DurationMs, emitter)
 }
 
-func (r *ReactLoop) emitToolResult(ctx context.Context, opts Options, call llm.ToolCall, result, errStr string, durationMs int64, emitter Emitter) {
-	_ = EmitJSON(ctx, emitter, opts.SessionID, EventToolResult, opts.AgentName, map[string]any{
+func (r *ReactLoop) emitToolResult(ctx context.Context, opts Options, call llm.ToolCall, result, errStr string, durationMs int64, emitter Emitter) error {
+	return EmitJSON(ctx, emitter, opts.SessionID, EventToolResult, opts.AgentName, map[string]any{
 		"call_id": call.ID, "tool": call.Function.Name,
 		"result": clip(result, 2000), "error": errStr, "duration_ms": durationMs,
 	})

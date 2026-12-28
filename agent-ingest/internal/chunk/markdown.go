@@ -7,6 +7,7 @@ import (
 
 // Chunk 标题感知切片结果。
 type Chunk struct {
+	ID      int64 // 持久化后的切片行 ID，替换文档时重新分配
 	Index   int
 	Heading string // 当前标题路径，如 "安装 / Linux"
 	Content string

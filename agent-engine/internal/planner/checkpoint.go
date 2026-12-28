@@ -21,6 +21,31 @@ type CheckpointSink interface {
 // CheckpointSinkFunc 函数适配。
 type CheckpointSinkFunc func(ctx context.Context, kind string, payload []byte) error
 
+var ErrInvalidCheckpoint = errors.New("invalid checkpoint")
+
+// LoadResumeState distinguishes an absent checkpoint from an unreadable one.
+// Starting over after a read or decode failure could repeat external effects.
+func LoadResumeState(ctx context.Context, store interface {
+	LatestCheckpoint(context.Context, string) (*runstore.Checkpoint, error)
+}, runID string) (*ResumeState, error) {
+	cp, err := store.LatestCheckpoint(ctx, runID)
+	if errors.Is(err, runstore.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load checkpoint: %w", err)
+	}
+	if cp == nil {
+		return nil, fmt.Errorf("%w: empty checkpoint result", ErrInvalidCheckpoint)
+	}
+	state, err := DecodeResumeState(cp.Kind, cp.Payload)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidCheckpoint, err)
+	}
+	slog.Info("checkpoint_loaded", "run_id", runID, "kind", cp.Kind, "seq", cp.CheckpointSeq)
+	return state, nil
+}
+
 func (f CheckpointSinkFunc) Save(ctx context.Context, kind string, payload []byte) error {
 	return f(ctx, kind, payload)
 }
@@ -62,6 +87,9 @@ func DecodeResumeState(kind string, payload []byte) (*ResumeState, error) {
 	if err := json.Unmarshal(payload, &p); err != nil {
 		return nil, err
 	}
+	if len(p.Messages) == 0 || p.Iteration < 1 || p.RepeatCount < 0 || p.FencingToken < 0 {
+		return nil, errors.New("checkpoint requires history, a positive iteration and nonnegative counters")
+	}
 	rs := &ResumeState{
 		Messages:          p.Messages,
 		NextIteration:     p.Iteration,
@@ -75,10 +103,16 @@ func DecodeResumeState(kind string, payload []byte) (*ResumeState, error) {
 		// 重跑该步（LLM 或工具）
 		rs.NextIteration = p.Iteration
 		if kind == runstore.CheckpointPreTool {
+			if len(p.ToolCalls) == 0 {
+				return nil, errors.New("pre_tool checkpoint has no pending calls")
+			}
 			rs.SkipLLM = true
 			rs.PendingToolCalls = p.ToolCalls
 		}
 	case runstore.CheckpointPostLLM:
+		if p.Messages[len(p.Messages)-1].Role != "assistant" {
+			return nil, errors.New("post_llm checkpoint has no assistant response")
+		}
 		// LLM 已完成：若有 tool_calls 则重做工具；否则视为已有最终回答
 		if len(p.ToolCalls) > 0 {
 			rs.SkipLLM = true
@@ -90,10 +124,11 @@ func DecodeResumeState(kind string, payload []byte) (*ResumeState, error) {
 		}
 	case runstore.CheckpointPostTool:
 		rs.NextIteration = p.Iteration + 1
-	default:
-		if rs.NextIteration < 1 {
-			rs.NextIteration = 1
+		if rs.NextIteration <= p.Iteration {
+			return nil, errors.New("checkpoint iteration overflows")
 		}
+	default:
+		return nil, fmt.Errorf("unsupported checkpoint kind %q", kind)
 	}
 	return rs, nil
 }

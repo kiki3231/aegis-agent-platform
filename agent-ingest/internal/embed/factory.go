@@ -14,7 +14,7 @@ func NewFromConfig(cfg *config.Config, log *slog.Logger) (Client, error) {
 		log = slog.Default()
 	}
 	mode := strings.ToLower(strings.TrimSpace(cfg.EmbedMode))
-	if mode == "" {
+	if mode == "" || mode == "auto" {
 		if cfg.EmbedAPIKey != "" && cfg.EmbedBaseURL != "" {
 			mode = "openai"
 		} else {
@@ -24,7 +24,7 @@ func NewFromConfig(cfg *config.Config, log *slog.Logger) (Client, error) {
 	switch mode {
 	case "mock":
 		log.Warn("embed_client", "mode", "mock", "dims", cfg.EmbedDims,
-			"hint", "未配置 EMBED_API_KEY/EMBED_BASE_URL，使用确定性 Mock 向量（仅联调）")
+			"hint", "使用确定性 Mock 向量，仅用于本地联调")
 		return NewMockClient(cfg.EmbedDims), nil
 	case "openai":
 		if cfg.EmbedBaseURL == "" || cfg.EmbedAPIKey == "" {
@@ -34,6 +34,6 @@ func NewFromConfig(cfg *config.Config, log *slog.Logger) (Client, error) {
 			"model", cfg.EmbedModel, "dims", cfg.EmbedDims)
 		return NewOpenAIClient(cfg.EmbedBaseURL, cfg.EmbedAPIKey, cfg.EmbedModel, cfg.EmbedDims, cfg.EmbedBatchSize), nil
 	default:
-		return nil, fmt.Errorf("unknown EMBED_MODE %q (openai|mock)", mode)
+		return nil, fmt.Errorf("unknown EMBED_MODE %q (auto|openai|mock)", mode)
 	}
 }

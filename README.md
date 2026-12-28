@@ -37,7 +37,7 @@
 三个可独立部署的服务：
 
 - **agent-admin**（Java 17 / Spring Boot）— 对外 HTTP 入口。JWT + RBAC、Agent CRUD 与版本发布、SSE 网关、HITL 确认、知识库上传、Outbox→etcd 工具目录同步。
-- **agent-engine**（Go 1.25）— gRPC 执行引擎。自研 ReAct 步骤机、工具与 MCP 调用、RAG 混合检索、lease / checkpoint / 恢复、四级限流。
+- **agent-engine**（Go 1.26.12）— gRPC 执行引擎。自研 ReAct 步骤机、工具与 MCP 调用、RAG 混合检索、lease / checkpoint / 恢复、四级限流。
 - **agent-ingest**（Go）— Kafka 消费者。Markdown 文档切片 → Embedding → 写 pgvector，与对话链路解耦。
 
 ## 面向群体
@@ -140,6 +140,8 @@ agent-admin :8080          Kafka doc.ingest
 | `agent-engine` | 状态机、lease、检查点、工具 / MCP / RAG、委派 | 不对外提供业务 REST CRUD |
 | `agent-ingest` | 消费入库任务、切片、Embedding、写 pgvector | 故障不得拖垮 Chat；不做 PDF/Word |
 
+Admin 与 Engine 共享 PostgreSQL。Engine 负责写入运行状态和事件，Admin 只读查询已授权会话的请求身份、成功运行与顶层事件，幂等保存用户消息、工具历史和最终回答。已有数据库升级前请阅读 [007–009 迁移说明](docs/runbooks/message-completions-upgrade.md)，初始化脚本不会自动升级已有数据卷。
+
 分层图与时序见 [docs/architecture](docs/architecture/README.md)。Go / Java 边界见 [ADR 0003](docs/adr/0003-go-java-boundary.md)。
 
 ## 仓库结构
@@ -160,7 +162,7 @@ agent-admin :8080          Kafka doc.ingest
 
 ## 环境要求
 
-- Go 1.25.x（以 `agent-engine/go.mod` 为准）
+- Go 1.26.12 或更新兼容的安全修复版本（以两个 Go 模块的 `go.mod` 为准）
 - JDK 17、Maven 3.9+
 - Docker Engine / Docker Desktop 25+、Compose v2
 - 可选：`make`（Git Bash / scoop）；修改 `proto/agent.proto` 时才需要 `protoc`
@@ -192,7 +194,7 @@ docker compose -f deploy/docker-compose.yml up -d
 docker compose -f deploy/docker-compose.yml ps
 ```
 
-首次会执行 `deploy/init.sql`（含 `calculator` / `http_request` / `rag_search` 种子）。若沿用旧数据卷导致 schema 对不上，需要 `down -v` 后重建（会清空数据）。
+首次会执行 `deploy/init.sql`（含 `calculator` / `http_request` / `rag_search` 种子）。已有数据卷先备份并按 [升级说明](docs/runbooks/message-completions-upgrade.md) 执行增量迁移，重启不会补充新字段。只有明确可丢弃的本地数据卷才使用会清空数据的 `down -v` 重建。
 
 常用端口：
 
@@ -284,7 +286,7 @@ npm run dev   # http://localhost:5173（已代理 /api 与 /actuator 至 :8080�
 | Chat 返回 `LEASE_UNAVAILABLE` | 同上，Redis 中断期间拒绝执行 |
 | 接口返回 401 `invalid_token` | Token 过期或未带 `Authorization: Bearer`；重新换票 |
 | 发布接口 403 | 当前用户不是 `ADMIN` |
-| 建表报错 / 字段缺失 | 旧数据卷与新 schema 不一致，`docker compose -f deploy/docker-compose.yml down -v` 后重建（清空数据） |
+| 建表报错 / 字段缺失 | 先备份并核对 `data/migrations/`，按 [007–009 迁移说明](docs/runbooks/message-completions-upgrade.md) 升级已有库。只有明确可丢弃的本地数据卷才使用 `down -v` 重建，该操作会清空数据 |
 | Windows 上依赖装不起来 | 见 [`tips/`](tips/)：Docker、etcd、pgvector、Maven proto 排障 |
 
 ## 接口速查
@@ -303,6 +305,8 @@ npm run dev   # http://localhost:5173（已代理 /api 与 /actuator 至 :8080�
 免鉴权：`/`、`/debug.html`、`/static/**`、`/actuator/health`、`/actuator/info`、`/actuator/prometheus`。
 
 **SSE 事件**（`POST /api/v1/chat`，`text/event-stream`）：`session`、`thought`、`tool_call`、`tool_result`、`confirm_request`、`token`、`done`、`error`。事件 `id` 对齐 gRPC `event_seq`，支持 `Last-Event-ID` 请求头或 body 中 `resumeFromSeq` 续传。
+
+`session` 元数据在启动引擎前发送。共享数据库证明成功并完成历史物化后，Admin 还可发送无 `id` 的 `stream_complete` 传输控制事件，控制台内部消费该事件。它不会改变业务事件序号或 Engine 严格大于续传位置的规则。会话所有者限制与历史兼容边界见 [Admin 会话约定](agent-admin/README.md)。
 
 **gRPC**（`proto/agent.proto`，service `AgentEngine`）：`Chat(AgentRequest) → stream AgentEvent`、`CancelSession`、`ConfirmToolCall`。
 
@@ -348,6 +352,8 @@ docker compose -f deploy/docker-compose.yml config --quiet
 | [演练清单](docs/drills/fault-drill-checklist.md) | 配合 `scripts/drills/*.ps1` 执行 |
 | [压测指南](docs/loadtest/README.md) | 入口容量与压测方法 |
 | [备份恢复 Runbook](docs/runbooks/postgres-backup-restore.md) | pg_dump / restore 流程 |
+| [007–009 升级说明](docs/runbooks/message-completions-upgrade.md) | 已有库迁移、旧实例排空与回退边界 |
+| [Admin 与 Console 诊断](docs/reviews/admin-console-contracts-20261227.md) | 本轮影响范围、验证证据与兼容限制 |
 | [Kind 清单](deploy/k8s/README.md) | 本地可复现，非云生产 SLA |
 | [CONTRIBUTING](CONTRIBUTING.md) | 分支、提交、合并门槛 |
 

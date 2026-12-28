@@ -66,3 +66,26 @@ func TestDecodeResumeStatePostTool(t *testing.T) {
 		t.Fatalf("next=%d", rs.NextIteration)
 	}
 }
+
+func TestDecodeResumeStateRejectsIncompleteExecutionState(t *testing.T) {
+	for _, test := range []struct {
+		name, kind, payload string
+	}{
+		{"null", runstore.CheckpointPreLLM, `null`},
+		{"empty object", runstore.CheckpointPreLLM, `{}`},
+		{"missing history", runstore.CheckpointPreLLM, `{"iteration":1}`},
+		{"empty history", runstore.CheckpointPreLLM, `{"messages":[],"iteration":1}`},
+		{"missing iteration", runstore.CheckpointPreLLM, `{"messages":[{"role":"user","content":"hi"}]}`},
+		{"negative iteration", runstore.CheckpointPreLLM, `{"messages":[{"role":"user"}],"iteration":-1}`},
+		{"negative repeat count", runstore.CheckpointPreLLM, `{"messages":[{"role":"user"}],"iteration":1,"repeat_count":-1}`},
+		{"negative fencing token", runstore.CheckpointPreLLM, `{"messages":[{"role":"user"}],"iteration":1,"fencing_token":-1}`},
+		{"missing pending tools", runstore.CheckpointPreTool, `{"messages":[{"role":"assistant"}],"iteration":1}`},
+		{"missing LLM response", runstore.CheckpointPostLLM, `{"messages":[{"role":"user"}],"iteration":1}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if state, err := DecodeResumeState(test.kind, []byte(test.payload)); err == nil {
+				t.Fatalf("accepted incomplete checkpoint: %+v", state)
+			}
+		})
+	}
+}

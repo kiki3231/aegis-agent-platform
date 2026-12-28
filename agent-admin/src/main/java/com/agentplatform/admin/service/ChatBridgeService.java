@@ -2,9 +2,11 @@ package com.agentplatform.admin.service;
 
 import com.agentplatform.admin.dto.ChatRequest;
 import com.agentplatform.admin.grpc.AgentEvent;
+import com.agentplatform.admin.security.SessionAccess;
 import com.agentplatform.admin.service.chat.ChatCommandService;
 import com.agentplatform.admin.service.chat.ChatCommandService.ChatCommandException;
 import com.agentplatform.admin.service.chat.ChatCommandService.PreparedChat;
+import com.agentplatform.admin.service.chat.ChatCommandService.SessionLease;
 import com.agentplatform.admin.service.chat.ChatGrpcClient;
 import com.agentplatform.admin.service.chat.ChatSseRelay;
 import io.grpc.Context;
@@ -60,7 +62,9 @@ public class ChatBridgeService {
             sseRelay.completeWithError(emitter, "OVERLOADED", "chat in-flight limit reached");
             return emitter;
         }
-        String authUserId = currentUserId(req.getUserId());
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        String authUserId = SessionAccess.userId(authentication);
+        boolean admin = SessionAccess.isAdmin(authentication);
         Context.CancellableContext cancellableContext = Context.current().withCancellation();
         AtomicBoolean released = new AtomicBoolean(false);
         Runnable releaseGate = () -> {
@@ -84,7 +88,7 @@ public class ChatBridgeService {
         });
 
         try {
-            chatExecutor.execute(() -> prepareAndStream(req, authUserId, emitter, cancellableContext, releaseGate));
+            chatExecutor.execute(() -> prepareAndStream(req, authUserId, admin, emitter, cancellableContext, releaseGate));
         } catch (RejectedExecutionException ex) {
             cancellableContext.cancel(ex);
             releaseGate.run();
@@ -95,17 +99,45 @@ public class ChatBridgeService {
 
     private void prepareAndStream(ChatRequest req,
                                   String authUserId,
+                                  boolean admin,
                                   SseEmitter emitter,
                                   Context.CancellableContext cancellableContext,
                                   Runnable releaseGate) {
         PreparedChat prepared;
+        AtomicReference<SessionLease> acquiredLease = new AtomicReference<>();
+        Runnable closeLease = () -> {
+            SessionLease lease = acquiredLease.get();
+            if (lease != null) {
+                lease.stopRenewal();
+                dispatchAsync(lease::close);
+            }
+        };
         try {
-            prepared = commandService.prepare(req);
+            SessionLease lease = commandService.acquireSession(req, authUserId, admin, () -> {
+                try {
+                    sseRelay.completeWithError(emitter, "SESSION_LOCK_LOST", "会话锁已失效，请稍后重试");
+                } finally {
+                    cancellableContext.cancel(new IllegalStateException("session lock lost"));
+                    releaseGate.run();
+                }
+            });
+            acquiredLease.set(lease);
+            cancellableContext.addListener(ignored -> closeLease.run(), Runnable::run);
+            if (cancellableContext.isCancelled()) {
+                closeLease.run();
+                releaseGate.run();
+                return;
+            }
+            prepared = commandService.prepare(req, authUserId, lease);
         } catch (ChatCommandException e) {
-            sseRelay.completeWithError(emitter, e.getCode(), e.getMessage());
+            closeLease.run();
+            if (!cancellableContext.isCancelled()) {
+                sseRelay.completeWithError(emitter, e.getCode(), e.getMessage());
+            }
             releaseGate.run();
             return;
         } catch (Exception e) {
+            closeLease.run();
             log.error("chat_prepare_failed", e);
             sseRelay.completeWithError(emitter, "INTERNAL", e.getMessage());
             releaseGate.run();
@@ -113,38 +145,34 @@ public class ChatBridgeService {
         }
 
         final String persistSessionId = prepared.sessionId();
-        final String persistTraceId = prepared.traceId();
-        final String lockKey = prepared.lockKey();
-        final String lockToken = prepared.lockToken();
         final AtomicBoolean cleaned = new AtomicBoolean(false);
         Runnable cleanupAll = () -> {
-            if (cleaned.compareAndSet(false, true)) {
-                dispatchAsync(() -> commandService.unlock(lockKey, lockToken));
-                releaseGate.run();
-            }
+            if (cleaned.compareAndSet(false, true)) releaseGate.run();
         };
 
         // 单会话严格有序的异步落库链（TOOL_CALL -> TOOL_RESULT -> assistant），不阻塞 Netty event-loop
         AtomicReference<CompletableFuture<Void>> persistChain =
                 new AtomicReference<>(CompletableFuture.completedFuture(null));
-        Consumer<AgentEvent> persist = prepared.resume()
-                ? null
-                : event -> {
-                    if (event.getAgentName() == null || event.getAgentName().isBlank()) {
-                        if (event.getType() == AgentEvent.EventType.TOOL_CALL
-                                || event.getType() == AgentEvent.EventType.TOOL_RESULT) {
-                            persistChain.updateAndGet(prev -> prev.thenRunAsync(() ->
-                                    commandService.persistReactEvent(persistSessionId, event, persistTraceId), chatExecutor)
-                                    .exceptionally(ex -> {
-                                        log.error("react_event_async_persist_failed err={}", ex.toString());
-                                        return null;
-                                    }));
-                        }
-                    }
-                };
+        Consumer<AgentEvent> persist = event -> {
+            if (event.getAgentName().isEmpty()
+                    && (event.getType() == AgentEvent.EventType.TOOL_CALL
+                    || event.getType() == AgentEvent.EventType.TOOL_RESULT)) {
+                persistChain.updateAndGet(prev -> prev.thenRunAsync(() ->
+                        commandService.persistReactEvent(prepared, event), this::dispatchAsync)
+                        .exceptionally(ex -> {
+                            log.error("react_event_async_persist_failed err={}", ex.toString());
+                            return null;
+                        }));
+            }
+        };
 
-        // streamChatAsync 注册回调后立即返回，释放 chatExecutor 工作线程！
-        grpcClient.streamChatAsync(
+        try {
+            if (cancellableContext.isCancelled()) {
+                cleanupAll.run();
+                return;
+            }
+            sseRelay.sendSession(emitter, persistSessionId);
+            grpcClient.streamChatAsync(
                 prepared.request(),
                 authUserId,
                 emitter,
@@ -152,9 +180,9 @@ public class ChatBridgeService {
                 persist,
                 answer -> persistChain.get().whenCompleteAsync((ignored, ex) -> {
                     try {
+                        boolean completed = commandService.saveCompletedAssistant(prepared, answer);
                         if (!cancellableContext.isCancelled()) {
-                            commandService.saveAssistant(persistSessionId, answer, persistTraceId);
-                            sseRelay.sendSession(emitter, persistSessionId);
+                            if (completed) sseRelay.sendStreamComplete(emitter);
                             emitter.complete();
                         }
                     } catch (Exception e) {
@@ -163,17 +191,32 @@ public class ChatBridgeService {
                     } finally {
                         cleanupAll.run();
                     }
-                }, chatExecutor),
-                err -> {
+                }, this::dispatchAsync),
+                err -> persistChain.get().whenCompleteAsync((ignored, ex) -> {
                     try {
-                        if (!cancellableContext.isCancelled()) {
-                            sseRelay.completeWithError(emitter, "INTERNAL", err.getMessage());
-                        }
+                        commandService.saveCompletedAssistant(prepared, null);
+                    } catch (Exception e) {
+                        log.error("chat_reconcile_failed session={} err={}", persistSessionId, e.toString());
                     } finally {
-                        cleanupAll.run();
+                        try {
+                            if (!cancellableContext.isCancelled()) {
+                                sseRelay.completeWithError(emitter, "INTERNAL", err.getMessage());
+                            }
+                        } finally {
+                            cleanupAll.run();
+                        }
                     }
+                }, this::dispatchAsync)
+            );
+        } catch (Exception e) {
+            try {
+                if (!cancellableContext.isCancelled()) {
+                    sseRelay.completeWithError(emitter, "INTERNAL", e.getMessage());
                 }
-        );
+            } finally {
+                cleanupAll.run();
+            }
+        }
     }
 
     private void dispatchAsync(Runnable task) {
@@ -183,15 +226,6 @@ public class ChatBridgeService {
             log.warn("chat_async_task_rejected_running_inline");
             task.run();
         }
-    }
-
-    private static String currentUserId(String fallback) {
-        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        if (auth != null && auth.isAuthenticated() && auth.getName() != null
-                && !auth.getName().isBlank() && !"anonymousUser".equals(auth.getName())) {
-            return auth.getName();
-        }
-        return fallback;
     }
 
     int availableInFlightPermits() {

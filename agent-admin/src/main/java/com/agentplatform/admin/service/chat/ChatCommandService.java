@@ -11,16 +11,17 @@ import com.agentplatform.admin.grpc.HistoryMessage;
 import com.agentplatform.admin.grpc.WorkerRef;
 import com.agentplatform.admin.repository.MessageRepository;
 import com.agentplatform.admin.repository.SessionRepository;
+import com.agentplatform.admin.security.SessionAccess;
+import java.util.Objects;
 import com.agentplatform.admin.service.AgentService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
-import org.springframework.security.core.Authentication;
-import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
@@ -30,6 +31,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.HashMap;
+import java.util.Comparator;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Chat 命令侧：会话锁、落库、组装 gRPC AgentRequest。
@@ -43,33 +50,41 @@ public class ChatCommandService {
             Long.class
     );
 
+    private static final DefaultRedisScript<Long> RENEW_SCRIPT = new DefaultRedisScript<>(
+            "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('pexpire', KEYS[1], ARGV[2]) else return 0 end",
+            Long.class
+    );
+
     private final SessionRepository sessionRepo;
     private final MessageRepository messageRepo;
     private final AgentService agentService;
     private final StringRedisTemplate redis;
     private final ObjectMapper mapper;
     private final long lockTtlSeconds;
+    private final ScheduledExecutorService lockScheduler;
 
     public ChatCommandService(SessionRepository sessionRepo,
                               MessageRepository messageRepo,
                               AgentService agentService,
                               StringRedisTemplate redis,
                               ObjectMapper mapper,
-                              @Value("${agent.chat.session-lock-ttl-seconds:120}") long lockTtlSeconds) {
+                              @Value("${agent.chat.session-lock-ttl-seconds:120}") long lockTtlSeconds,
+                              @Qualifier("sessionLockScheduler") ScheduledExecutorService lockScheduler) {
         this.sessionRepo = sessionRepo;
         this.messageRepo = messageRepo;
         this.agentService = agentService;
         this.redis = redis;
         this.mapper = mapper;
-        this.lockTtlSeconds = lockTtlSeconds;
+        this.lockTtlSeconds = Math.max(1, lockTtlSeconds);
+        this.lockScheduler = lockScheduler;
     }
 
-    public PreparedChat prepare(ChatRequest req) {
+    public SessionLease acquireSession(ChatRequest req, String userId, boolean admin, Runnable onLost) {
         String sessionId = req.getSessionId();
         if (sessionId == null || sessionId.isBlank()) {
             sessionId = compactUuid();
         }
-        boolean isResume = req.getResumeFromSeq() != null && req.getResumeFromSeq() > 0;
+        verifyExistingSession(sessionId, req.getAgentId(), userId, admin);
         String lockKey = "session:lock:" + sessionId;
         String lockToken = compactUuid();
 
@@ -81,23 +96,36 @@ public class ChatCommandService {
             throw new ChatCommandException("SESSION_BUSY", "会话忙，请稍后再试（同 session 并发消息被串行化）");
         }
 
+        SessionLease lease = new SessionLease(sessionId, lockKey, lockToken, admin, onLost);
         try {
-            AgentVersionEntity version = agentService.getPublishedVersion(req.getAgentId());
-            ensureSession(sessionId, req, version);
-            if (!isResume) {
-                saveMessage(sessionId, "user", req.getMessage(), null, null, null);
-            }
+            lease.start();
+            return lease;
+        } catch (RuntimeException e) {
+            lease.close();
+            throw e;
+        }
+    }
 
-            String traceId = compactUuid();
+    public PreparedChat prepare(ChatRequest req, String userId, SessionLease lease) {
+        String sessionId = lease.sessionId;
+        boolean isResume = req.getResumeFromSeq() != null && req.getResumeFromSeq() > 0;
+        try {
+            lease.checkActive();
+            AgentVersionEntity version = agentService.getPublishedVersion(req.getAgentId());
+            lease.checkActive();
+            ensureSession(sessionId, req, version, userId, lease.admin);
+            lease.checkActive();
             String requestId = (req.getRequestId() == null || req.getRequestId().isBlank())
                     ? compactUuid()
                     : req.getRequestId();
+            RequestIdentity identity = resolveRequestIdentity(sessionId, req, requestId);
+            String traceId = identity.traceId();
 
             AgentRequest.Builder grpcBuilder = AgentRequest.newBuilder()
                     .setSessionId(sessionId)
                     .setAgentId(String.valueOf(req.getAgentId()))
                     .setAgentVersion(version.getVersion())
-                    .setUserMessage(req.getMessage() != null ? req.getMessage() : "")
+                    .setUserMessage(identity.message())
                     .setTraceId(traceId)
                     .setRequestId(requestId)
                     .setDefinition(toProtoDefinition(version))
@@ -108,12 +136,43 @@ public class ChatCommandService {
             if (isResume) {
                 grpcBuilder.setResumeFromSeq(req.getResumeFromSeq());
             }
-            return new PreparedChat(sessionId, lockKey, lockToken, traceId, isResume, grpcBuilder.build());
+            lease.checkActive();
+            return new PreparedChat(sessionId, lease.key, lease.token, traceId, isResume, grpcBuilder.build());
         } catch (RuntimeException e) {
-            unlock(lockKey, lockToken);
+            lease.close();
             throw e;
         }
     }
+
+    private RequestIdentity resolveRequestIdentity(String sessionId, ChatRequest request, String requestId) {
+        var run = messageRepo.findRunRequestIdentity(requestId);
+        if (run.isPresent()) {
+            try {
+                JsonNode stored = mapper.readTree(run.get());
+                if (!sessionId.equals(stored.path("session_id").asText())
+                        || !String.valueOf(request.getAgentId()).equals(stored.path("agent_id").asText())) {
+                    throw requestConflict();
+                }
+                return new RequestIdentity(stored.path("user_message").asText(""), stored.path("trace_id").asText(""));
+            } catch (java.io.IOException e) {
+                throw new IllegalStateException("invalid persisted request identity", e);
+            }
+        }
+        if (request.getRunId() != null && !request.getRunId().isBlank() && messageRepo.runIdExists(request.getRunId())) {
+            throw new ChatCommandException("REQUEST_CONFLICT", "run_id 已绑定其他请求");
+        }
+        var user = messageRepo.reserveUserRequest(sessionId,
+                request.getMessage() == null ? "" : request.getMessage(), compactUuid(), requestId);
+        if (user.isEmpty()) throw requestConflict();
+        if (!sessionId.equals(user.get().getSessionId())) throw requestConflict();
+        return new RequestIdentity(user.get().getContent(), user.get().getTraceId());
+    }
+
+    private static ChatCommandException requestConflict() {
+        return new ChatCommandException("REQUEST_CONFLICT", "request_id 已绑定其他会话或 Agent");
+    }
+
+    private record RequestIdentity(String message, String traceId) {}
 
     public void saveAssistant(String sessionId, String answer, String traceId) {
         if (answer == null || answer.isBlank()) {
@@ -122,24 +181,79 @@ public class ChatCommandService {
         saveMessage(sessionId, "assistant", answer, null, null, traceId);
     }
 
-    /**
-     * 将 ReAct 中间事件落 messages 表，供后续轮次 {@link #buildHistory} 回放。
-     * 续传路径不应调用（事件会重放，避免重复行）。
-     */
+    public boolean saveCompletedAssistant(PreparedChat prepared, String answer) {
+        String requestId = prepared.request().getRequestId();
+        if (requestId.isBlank()) {
+            throw new IllegalArgumentException("request_id is required for completion persistence");
+        }
+        String completionKey = "request:" + requestId;
+        String completionTrace = prepared.traceId();
+        var stored = messageRepo.findCompletedAnswer(prepared.sessionId(), prepared.request().getAgentId(), requestId);
+        if (stored.isPresent()) {
+            try {
+                JsonNode completion = mapper.readTree(stored.get());
+                String runId = completion.path("run_id").asText();
+                if (runId.isBlank()) throw new IllegalStateException("completed run has no id");
+                completionKey = "run:" + runId;
+                if (!completion.path("trace_id").asText("").isBlank()) completionTrace = completion.path("trace_id").asText();
+                answer = completion.path("final_answer").asText("");
+                materializeCompletedToolEvents(prepared);
+            } catch (java.io.IOException e) {
+                throw new IllegalStateException("invalid persisted completion", e);
+            }
+        }
+        if (answer != null && !answer.isBlank()) {
+            messageRepo.insertAssistantIfAbsent(prepared.sessionId(), answer, completionTrace, completionKey);
+        }
+        return stored.isPresent();
+    }
+
     public void persistReactEvent(String sessionId, AgentEvent event, String traceId) {
+        persistReactEvent(sessionId, event, traceId, null);
+    }
+
+    public void persistReactEvent(PreparedChat prepared, AgentEvent event) {
+        persistReactEvent(prepared.sessionId(), event, prepared.traceId(), prepared.request().getRequestId());
+    }
+
+    private void persistReactEvent(String sessionId, AgentEvent event, String traceId, String requestId) {
         if (sessionId == null || sessionId.isBlank() || event == null) {
             return;
         }
+        if (!event.getAgentName().isEmpty()) return;
         try {
+            String eventKey = eventKey(event, requestId);
             switch (event.getType()) {
-                case TOOL_CALL -> persistToolCall(sessionId, event.getData(), traceId);
-                case TOOL_RESULT -> persistToolResult(sessionId, event.getData(), traceId);
+                case TOOL_CALL -> persistToolCall(sessionId, event.getData(), traceId, eventKey);
+                case TOOL_RESULT -> persistToolResult(sessionId, event.getData(), traceId, eventKey);
                 default -> {
                     // thought / token / confirm / done / error 不作为 history 中间轮次
                 }
             }
         } catch (Exception e) {
-            log.error("react_event_persist_failed type={} err={}", event.getType(), e.toString());
+            throw new IllegalStateException("react event persistence failed for " + event.getType(), e);
+        }
+    }
+
+    private static String eventKey(AgentEvent event, String requestId) {
+        if (event.getEventSeq() <= 0) return null;
+        String source = event.getRunId();
+        if (source.isBlank() && requestId != null && !requestId.isBlank()) source = "request:" + requestId;
+        return source.isBlank() ? null : "event:" + source + ":" + event.getEventSeq();
+    }
+
+    private void materializeCompletedToolEvents(PreparedChat prepared) throws java.io.IOException {
+        for (String encoded : messageRepo.findCompletedToolEvents(prepared.sessionId(),
+                prepared.request().getAgentId(), prepared.request().getRequestId())) {
+            JsonNode stored = mapper.readTree(encoded);
+            var event = AgentEvent.newBuilder().setRunId(stored.path("run_id").asText())
+                    .setEventSeq(stored.path("event_seq").asLong())
+                    .setType("tool_call".equals(stored.path("event_type").asText())
+                            ? AgentEvent.EventType.TOOL_CALL : AgentEvent.EventType.TOOL_RESULT)
+                    .setData(stored.path("data").toString()).build();
+            String trace = stored.path("trace_id").asText("");
+            persistReactEvent(prepared.sessionId(), event, trace.isBlank() ? prepared.traceId() : trace,
+                    prepared.request().getRequestId());
         }
     }
 
@@ -154,6 +268,65 @@ public class ChatCommandService {
         }
     }
 
+    public final class SessionLease implements AutoCloseable {
+        private final String sessionId;
+        private final String key;
+        private final String token;
+        private final Runnable onLost;
+        private final boolean admin;
+        private final AtomicBoolean closed = new AtomicBoolean();
+        private final AtomicBoolean unlocked = new AtomicBoolean();
+        private volatile ScheduledFuture<?> renewal;
+
+        private SessionLease(String sessionId, String key, String token, boolean admin, Runnable onLost) {
+            this.sessionId = sessionId;
+            this.key = key;
+            this.token = token;
+            this.onLost = onLost;
+            this.admin = admin;
+        }
+
+        private void start() {
+            long intervalMillis = Math.max(1, Duration.ofSeconds(lockTtlSeconds).toMillis() / 3);
+            renewal = lockScheduler.scheduleWithFixedDelay(this::renew, intervalMillis,
+                    intervalMillis, TimeUnit.MILLISECONDS);
+            if (closed.get()) renewal.cancel(false);
+        }
+
+        private void renew() {
+            if (closed.get()) return;
+            boolean renewed;
+            try {
+                renewed = Long.valueOf(1).equals(redis.execute(RENEW_SCRIPT,
+                        Collections.singletonList(key), token,
+                        String.valueOf(Duration.ofSeconds(lockTtlSeconds).toMillis())));
+            } catch (Exception e) {
+                log.warn("redis_lock_renew_failed key={} err={}", key, e.getMessage());
+                renewed = false;
+            }
+            if (!renewed && closed.compareAndSet(false, true)) {
+                if (renewal != null) renewal.cancel(false);
+                onLost.run();
+            }
+        }
+
+        private void checkActive() {
+            if (closed.get()) {
+                throw new ChatCommandException("SESSION_LOCK_LOST", "会话锁已失效，请稍后重试");
+            }
+        }
+
+        public void stopRenewal() {
+            if (closed.compareAndSet(false, true) && renewal != null) renewal.cancel(false);
+        }
+
+        @Override
+        public void close() {
+            stopRenewal();
+            if (unlocked.compareAndSet(false, true)) unlock(key, token);
+        }
+    }
+
     private Boolean tryLock(String key, String token) {
         try {
             Boolean ok = redis.opsForValue().setIfAbsent(key, token, Duration.ofSeconds(lockTtlSeconds));
@@ -164,30 +337,32 @@ public class ChatCommandService {
         }
     }
 
-    private void ensureSession(String sessionId, ChatRequest req, AgentVersionEntity version) {
-        if (sessionRepo.existsById(sessionId)) {
-            return;
+    private boolean verifyExistingSession(String sessionId, Long agentId, String userId, boolean admin) {
+        var existing = sessionRepo.findById(sessionId);
+        if (existing.isEmpty()) return false;
+        SessionEntity session = existing.get();
+        if (!SessionAccess.mayAccess(session, userId, admin)) {
+            throw new ChatCommandException("FORBIDDEN", "无权访问该会话");
         }
+        if (!Objects.equals(session.getAgentId(), agentId)) {
+            throw new ChatCommandException("REQUEST_CONFLICT", "会话已绑定其他 Agent，请创建新会话");
+        }
+        return true;
+    }
+
+    private void ensureSession(String sessionId, ChatRequest req, AgentVersionEntity version, String userId, boolean admin) {
+        if (verifyExistingSession(sessionId, req.getAgentId(), userId, admin)) return;
         SessionEntity s = new SessionEntity();
         s.setId(sessionId);
         s.setAgentId(req.getAgentId());
         s.setAgentVersion(version.getVersion());
-        s.setUserId(resolveAuthenticatedUserId(req.getUserId()));
+        s.setUserId(userId != null && !userId.isBlank() ? userId : "anonymous");
         sessionRepo.save(s);
-    }
-
-    private static String resolveAuthenticatedUserId(String fallback) {
-        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        if (auth != null && auth.isAuthenticated() && auth.getName() != null
-                && !auth.getName().isBlank() && !"anonymousUser".equals(auth.getName())) {
-            return auth.getName();
-        }
-        return (fallback != null && !fallback.isBlank()) ? fallback : "anonymous";
     }
 
     List<HistoryMessage> buildHistory(String sessionId) {
         List<HistoryMessage> out = new ArrayList<>();
-        for (MessageEntity m : messageRepo.findBySessionIdOrderByIdAsc(sessionId)) {
+        for (MessageEntity m : orderedMessages(messageRepo.findBySessionIdOrderByIdAsc(sessionId))) {
             if (!("user".equals(m.getRole()) || "assistant".equals(m.getRole()) || "tool".equals(m.getRole()))) {
                 continue;
             }
@@ -203,6 +378,57 @@ public class ChatCommandService {
             out.remove(out.size() - 1);
         }
         return out;
+    }
+
+    private static List<MessageEntity> orderedMessages(List<MessageEntity> messages) {
+        Map<String, Integer> anchors = new HashMap<>();
+        Map<String, String> traceRuns = new HashMap<>();
+        var ambiguousTraces = new java.util.HashSet<String>();
+        for (var message : messages) {
+            String run = historyRun(message.getCompletionKey());
+            String trace = message.getTraceId();
+            if (run != null && trace != null && !trace.isBlank()) {
+                String previous = traceRuns.putIfAbsent(trace, run);
+                if (previous != null && !previous.equals(run)) ambiguousTraces.add(trace);
+            }
+        }
+        ambiguousTraces.forEach(traceRuns::remove);
+        Map<MessageEntity, Integer> positions = new java.util.IdentityHashMap<>();
+        for (int i = 0; i < messages.size(); i++) {
+            var message = messages.get(i);
+            positions.put(message, i);
+            String run = historyRun(message, traceRuns);
+            if (run != null) anchors.putIfAbsent(run, i);
+        }
+        var ordered = new ArrayList<>(messages);
+        ordered.sort(Comparator.<MessageEntity>comparingInt(message -> {
+            String run = historyRun(message, traceRuns);
+            return run == null ? positions.get(message) : anchors.get(run);
+        }).thenComparingLong(message -> "user".equals(message.getRole()) ? 0 : historySeq(message.getCompletionKey()))
+                .thenComparingInt(positions::get));
+        return ordered;
+    }
+
+    private static String historyRun(MessageEntity message, Map<String, String> traceRuns) {
+        String run = historyRun(message.getCompletionKey());
+        if (run != null) return run;
+        return "user".equals(message.getRole()) ? traceRuns.get(message.getTraceId()) : null;
+    }
+
+    private static String historyRun(String key) {
+        if (key == null) return null;
+        if (key.startsWith("run:")) return key.substring(4);
+        if (key.startsWith("request:")) return key;
+        if (key.startsWith("event:") && historySeq(key) != Long.MAX_VALUE) return key.substring(6, key.lastIndexOf(':'));
+        return null;
+    }
+
+    private static long historySeq(String key) {
+        if (key != null && key.startsWith("event:")) {
+            try { return Long.parseLong(key.substring(key.lastIndexOf(':') + 1)); }
+            catch (NumberFormatException ignored) { }
+        }
+        return Long.MAX_VALUE;
     }
 
     private HistoryMessage toHistoryMessage(MessageEntity m) {
@@ -257,13 +483,12 @@ public class ChatCommandService {
         return null;
     }
 
-    private void persistToolCall(String sessionId, String data, String traceId) throws Exception {
+    private void persistToolCall(String sessionId, String data, String traceId, String eventKey) throws Exception {
         JsonNode payload = mapper.readTree(data != null ? data : "{}");
         String callId = text(payload, "call_id");
         String tool = text(payload, "tool");
         if (callId == null || callId.isBlank() || tool == null || tool.isBlank()) {
-            log.warn("tool_call_event_missing_fields");
-            return;
+            throw new IllegalArgumentException("tool call event requires call_id and tool");
         }
         String args = argumentsAsJsonString(payload.get("arguments"));
         Map<String, Object> fn = new LinkedHashMap<>();
@@ -273,22 +498,27 @@ public class ChatCommandService {
         call.put("id", callId);
         call.put("type", "function");
         call.put("function", fn);
-        saveMessage(sessionId, "assistant", "", mapper.writeValueAsString(List.of(call)), null, traceId);
+        saveEventMessage(sessionId, "assistant", "", mapper.writeValueAsString(List.of(call)), null, traceId, eventKey);
     }
 
-    private void persistToolResult(String sessionId, String data, String traceId) throws Exception {
+    private void persistToolResult(String sessionId, String data, String traceId, String eventKey) throws Exception {
         JsonNode payload = mapper.readTree(data != null ? data : "{}");
         String callId = text(payload, "call_id");
         if (callId == null || callId.isBlank()) {
-            log.warn("tool_result_event_missing_call_id");
-            return;
+            throw new IllegalArgumentException("tool result event requires call_id");
         }
         String content = "";
         if (payload.has("result") && !payload.get("result").isNull()) {
             JsonNode result = payload.get("result");
             content = result.isTextual() ? result.asText() : result.toString();
         }
-        saveMessage(sessionId, "tool", content, null, data, traceId);
+        saveEventMessage(sessionId, "tool", content, null, data, traceId, eventKey);
+    }
+
+    private void saveEventMessage(String sessionId, String role, String content, String toolCalls,
+                                  String toolResults, String traceId, String eventKey) {
+        if (eventKey == null) saveMessage(sessionId, role, content, toolCalls, toolResults, traceId);
+        else messageRepo.insertEventIfAbsent(sessionId, role, content, toolCalls, toolResults, traceId, eventKey);
     }
 
     private String argumentsAsJsonString(JsonNode arguments) throws Exception {

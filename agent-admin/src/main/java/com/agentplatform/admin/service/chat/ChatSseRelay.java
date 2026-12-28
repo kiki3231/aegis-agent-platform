@@ -56,6 +56,10 @@ public class ChatSseRelay {
                 mapper.writeValueAsString(Map.of("session_id", sessionId))));
     }
 
+    public void sendStreamComplete(SseEmitter emitter) throws Exception {
+        emitter.send(SseEmitter.event().name("stream_complete").data("{}"));
+    }
+
     public void completeWithError(SseEmitter emitter, String code, String msg) {
         try {
             emitter.send(SseEmitter.event().name("error").data(
@@ -68,7 +72,7 @@ public class ChatSseRelay {
     }
 
     public String extractFinalAnswer(AgentEvent event) {
-        if (event.getType() != AgentEvent.EventType.DONE) {
+        if (event.getType() != AgentEvent.EventType.DONE || !event.getAgentName().isEmpty()) {
             return null;
         }
         try {

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Plus, Upload, RefreshCw, FileText } from 'lucide-react';
-import { api, hasRole } from '../api';
+import { api, ApiError, hasRole } from '../api';
 import type { AuthSession, KbDocumentEntity, KnowledgeBaseEntity } from '../types';
 import { Badge, statusTone } from '../components/Badge';
 
@@ -88,6 +88,7 @@ export function KnowledgePage({
       await loadDocs(selectedKbId);
       notify('success', '文档已投递至 Kafka doc.ingest，请稍候点击刷新查看切片状态。');
     } catch (err) {
+      if (err instanceof ApiError && err.documentExternalId) setExternalId(err.documentExternalId);
       notify('error', err instanceof Error ? err.message : '上传文档失败');
     } finally {
       setUploading(false);

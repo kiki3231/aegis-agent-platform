@@ -12,6 +12,28 @@ import (
 	"github.com/agent-platform/agent-engine/internal/llm"
 )
 
+func BenchmarkReactFinalAnswer(b *testing.B) {
+	client := &scriptedLLM{steps: []llm.Response{{Content: "答案是 42"}}}
+	loop, _ := newTestLoop(client)
+	emitted := 0
+	emitter := EmitterFunc(func(context.Context, Event) error {
+		emitted++
+		return nil
+	})
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		result, err := loop.Run(context.Background(), Options{SessionID: "bench", Model: "mock"}, nil, nil, "6*7", emitter)
+		if err != nil || result.Answer != "答案是 42" {
+			b.Fatalf("result=%+v err=%v", result, err)
+		}
+	}
+	b.StopTimer()
+	if emitted != b.N {
+		b.Fatalf("emitted %d token events, want %d", emitted, b.N)
+	}
+}
+
 // 旧实现副本：仅用于同进程对照，不作为生产路径。
 
 func clipOld(s string, n int) string {

@@ -4,6 +4,16 @@ import com.agentplatform.admin.dto.ConfirmToolRequest;
 import com.agentplatform.admin.service.ChatBridgeService;
 import com.agentplatform.admin.service.chat.ChatGrpcClient;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.AfterEach;
+import com.agentplatform.admin.entity.SessionEntity;
+import com.agentplatform.admin.repository.SessionRepository;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
+import java.util.List;
+import java.util.Optional;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.when;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -22,8 +32,21 @@ class ChatHitlControllerTest {
     ChatBridgeService chatBridgeService;
     @Mock
     ChatGrpcClient grpcClient;
+    @Mock SessionRepository sessions;
     @InjectMocks
     ChatController controller;
+
+    @BeforeEach
+    void ownerIdentity() {
+        SessionEntity session = new SessionEntity();
+        session.setUserId("owner");
+        when(sessions.findById(anyString())).thenReturn(Optional.of(session));
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken("owner", null, List.of()));
+    }
+
+    @AfterEach
+    void clearIdentity() { SecurityContextHolder.clearContext(); }
 
     @Test
     void confirmDelegatesToUnaryGrpc() {

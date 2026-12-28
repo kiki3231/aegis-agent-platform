@@ -26,6 +26,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -45,6 +46,7 @@ type EngineServer struct {
 	sessions    *agentrt.SessionManager
 	confirmHub  *planner.ConfirmHub
 	runs        runstore.Store
+	owned       runstore.OwnedStore
 	leases      lease.Manager
 	limiter     ratelimit.Limiter
 	ownerID     string
@@ -94,11 +96,13 @@ func NewEngineServerWith(d EngineDeps) *EngineServer {
 	if d.QueuePolicy == "" {
 		d.QueuePolicy = eventq.PolicyDropTokens
 	}
+	owned, _ := d.Runs.(runstore.OwnedStore)
 	return &EngineServer{
 		runner:      d.Runner,
 		sessions:    d.Sessions,
 		confirmHub:  d.ConfirmHub,
 		runs:        d.Runs,
+		owned:       owned,
 		leases:      d.Leases,
 		limiter:     d.Limiter,
 		ownerID:     d.OwnerID,
@@ -135,6 +139,28 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 		}
 	}
 	model := def.Model
+	existing, lookupErr := s.runs.GetByRequestID(stream.Context(), requestID)
+	if lookupErr != nil && !errors.Is(lookupErr, runstore.ErrNotFound) {
+		return s.sendError(stream, sessionID, candidateRunID, 0, "STORE_UNAVAILABLE", "读取已有请求失败: "+lookupErr.Error())
+	}
+	if lookupErr == nil {
+		if existing == nil {
+			return s.sendError(stream, sessionID, candidateRunID, 0, "STORE_UNAVAILABLE", "运行存储返回空请求")
+		}
+		if existing.SessionID != sessionID || existing.AgentID != req.GetAgentId() {
+			return s.sendError(stream, sessionID, existing.ID, 0, "REQUEST_CONFLICT", "request_id 已绑定其他会话或 Agent")
+		}
+		if !runstatus.Terminal(existing.Status) {
+			frozen, err := DefinitionFromSnapshot(existing.DefinitionSnapshot)
+			if err != nil {
+				return s.sendError(stream, sessionID, existing.ID, 0, "DEFINITION_INVALID", "已保存的 Agent 定义无效: "+err.Error())
+			}
+			model = frozen.Model
+		}
+	}
+	model = s.runner.ResolveModel(model)
+	def.Model = s.runner.ResolveModel(def.Model)
+	admittedModel := model
 	rlKey := ratelimit.Key{
 		User:  userKey,
 		Agent: req.GetAgentId(),
@@ -164,12 +190,43 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 	if s.leases == nil {
 		return s.sendError(stream, sessionID, candidateRunID, 0, "LEASE_UNAVAILABLE", "租约管理器未配置，拒绝无锁执行")
 	}
+	if s.owned == nil {
+		return s.sendError(stream, sessionID, candidateRunID, 0, "STORE_UNAVAILABLE", "运行存储不支持持久执行权，拒绝执行")
+	}
 	if err := s.leases.Ping(stream.Context()); err != nil {
 		return s.sendError(stream, sessionID, candidateRunID, 0, "LEASE_UNAVAILABLE", "Redis 租约不可用（fail-closed）: "+err.Error())
 	}
 
-	snap, _ := protojson.Marshal(req.GetDefinition())
+	snapshotDefinition := req.GetDefinition()
+	if snapshotDefinition.Model != def.Model {
+		// Freeze the resolved default for new runs while preserving the caller's
+		// protobuf. Existing blank snapshots keep their historical defaulting.
+		snapshotDefinition = proto.Clone(snapshotDefinition).(*agentpb.AgentDefinition)
+		snapshotDefinition.Model = def.Model
+	}
+	for i, worker := range snapshotDefinition.GetWorkers() {
+		if worker.GetDefinition() == nil || worker.GetDefinition().Model != "" {
+			continue
+		}
+		if snapshotDefinition == req.GetDefinition() {
+			snapshotDefinition = proto.Clone(snapshotDefinition).(*agentpb.AgentDefinition)
+		}
+		snapshotDefinition.Workers[i].Definition.Model = s.runner.ResolveModel("")
+	}
+	snap, _ := protojson.Marshal(snapshotDefinition)
 	hash := runstore.HashDefinition(snap)
+	initialMessages := make([]llm.Message, 0, len(req.GetHistory())+2)
+	if def.SystemPrompt != "" {
+		initialMessages = append(initialMessages, llm.Message{Role: "system", Content: def.SystemPrompt})
+	}
+	initialMessages = append(initialMessages, convertHistory(req.GetHistory())...)
+	if req.GetUserMessage() != "" {
+		initialMessages = append(initialMessages, llm.Message{Role: "user", Content: req.GetUserMessage()})
+	}
+	initialPayload, err := json.Marshal(planner.CheckpointPayload{Messages: initialMessages, Iteration: 1})
+	if err != nil {
+		return s.sendError(stream, sessionID, candidateRunID, 0, "REQUEST_INVALID", "初始历史无效: "+err.Error())
+	}
 	run, created, err := s.runs.CreateOrGet(stream.Context(), runstore.CreateParams{
 		ID:                 candidateRunID,
 		RequestID:          requestID,
@@ -180,11 +237,15 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 		DefinitionHash:     hash,
 		UserMessage:        req.GetUserMessage(),
 		TraceID:            req.GetTraceId(),
+		InitialCheckpoint:  &runstore.Checkpoint{Kind: runstore.CheckpointPreLLM, Payload: initialPayload},
 	})
 	if err != nil {
 		return s.sendError(stream, sessionID, candidateRunID, 0, "INTERNAL", "创建 run 失败: "+err.Error())
 	}
 	runID := run.ID
+	if run.SessionID != sessionID || run.AgentID != req.GetAgentId() {
+		return s.sendError(stream, sessionID, runID, 0, "REQUEST_CONFLICT", "request_id 已绑定其他会话或 Agent")
+	}
 	slog.Info("chat_start",
 		"session", sessionID,
 		"agent", req.GetAgentId(),
@@ -199,6 +260,17 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 	// 相同 request_id 且已终态：从持久化事件续传/重放，不二次执行。
 	if !created && runstatus.Terminal(run.Status) {
 		return s.replayEvents(stream, runID, resumeFrom)
+	}
+	userMessage := run.UserMessage
+	if !created {
+		def, err = DefinitionFromSnapshot(run.DefinitionSnapshot)
+		if err != nil {
+			return s.sendError(stream, sessionID, runID, 0, "DEFINITION_INVALID", "已保存的 Agent 定义无效: "+err.Error())
+		}
+		model = s.runner.ResolveModel(def.Model)
+		if model != admittedModel {
+			return s.sendError(stream, sessionID, runID, 0, "REQUEST_CONFLICT", "并发请求已冻结其他模型，请使用相同 request_id 重试")
+		}
 	}
 
 	// 进行中重连：先回放已持久化事件（at-least-once，允许重复）。
@@ -244,35 +316,46 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 	renewCtx, renewCancel := context.WithCancel(context.Background())
 	defer renewCancel()
 	go s.renewLoop(renewCtx, leaseHandle, runExecCancel)
+	owner := runstore.Ownership{RunID: runID, Token: leaseHandle.Token}
+	run, err = s.owned.ClaimOwnership(runExecCtx, owner)
+	if errors.Is(err, runstore.ErrTerminal) {
+		return s.replayEvents(stream, runID, resumeFrom)
+	}
+	if err != nil {
+		return s.sendError(stream, sessionID, runID, 0, "FENCED", "持久执行权获取失败: "+err.Error())
+	}
 
 	var resumeState *planner.ResumeState
 	if !created && !runstatus.Terminal(run.Status) {
 		from := run.Status
 		if from != runstatus.Recovering && from != runstatus.Pending {
-			if err := s.runs.UpdateStatus(ctx, runID, from, runstatus.Recovering, "", ""); err != nil {
-				slog.Warn("run_status_to_recovering", "err", err)
+			if err := s.owned.UpdateStatusOwned(runExecCtx, owner, from, runstatus.Recovering, "", ""); err != nil {
+				return s.sendError(stream, sessionID, runID, run.LastEventSeq, "FENCED", "运行状态更新失败: "+err.Error())
 			} else {
 				from = runstatus.Recovering
 			}
 		}
-		if cp, err := s.runs.LatestCheckpoint(ctx, runID); err == nil {
-			if rs, decErr := planner.DecodeResumeState(cp.Kind, cp.Payload); decErr == nil {
-				resumeState = rs
-				slog.Info("checkpoint_loaded", "run_id", runID, "kind", cp.Kind, "seq", cp.CheckpointSeq)
+		resumeState, err = planner.LoadResumeState(runExecCtx, s.runs, runID)
+		if err != nil {
+			code := "CHECKPOINT_READ_FAILED"
+			if errors.Is(err, planner.ErrInvalidCheckpoint) {
+				code = "CHECKPOINT_INVALID"
+				_ = s.owned.UpdateStatusOwned(runExecCtx, owner, from, runstatus.Failed, code, err.Error())
 			}
+			return s.sendError(stream, sessionID, runID, run.LastEventSeq, code, err.Error())
 		}
 		if from == runstatus.Recovering {
-			if err := s.runs.UpdateStatus(ctx, runID, runstatus.Recovering, runstatus.Running, "", ""); err != nil {
-				slog.Warn("run_status_recovering_to_running", "err", err)
+			if err := s.owned.UpdateStatusOwned(runExecCtx, owner, runstatus.Recovering, runstatus.Running, "", ""); err != nil {
+				return s.sendError(stream, sessionID, runID, run.LastEventSeq, "FENCED", "运行状态更新失败: "+err.Error())
 			}
 		} else if from == runstatus.Pending {
-			if err := s.runs.UpdateStatus(ctx, runID, runstatus.Pending, runstatus.Running, "", ""); err != nil {
-				slog.Warn("run_status_pending_to_running", "err", err)
+			if err := s.owned.UpdateStatusOwned(runExecCtx, owner, runstatus.Pending, runstatus.Running, "", ""); err != nil {
+				return s.sendError(stream, sessionID, runID, run.LastEventSeq, "FENCED", "运行状态更新失败: "+err.Error())
 			}
 		}
 	} else if run.Status == runstatus.Pending {
-		if err := s.runs.UpdateStatus(ctx, runID, runstatus.Pending, runstatus.Running, "", ""); err != nil {
-			slog.Warn("run_status_pending_to_running", "err", err)
+		if err := s.owned.UpdateStatusOwned(runExecCtx, owner, runstatus.Pending, runstatus.Running, "", ""); err != nil {
+			return s.sendError(stream, sessionID, runID, run.LastEventSeq, "FENCED", "运行状态更新失败: "+err.Error())
 		}
 	}
 
@@ -284,9 +367,24 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 		if err := s.leases.Assert(c, leaseHandle); err != nil {
 			return err
 		}
-		_, err := s.runs.SaveCheckpoint(c, runID, kind, payload)
+		_, err := s.owned.SaveCheckpointOwned(c, owner, kind, payload)
+		if errors.Is(err, runstore.ErrFenced) {
+			return lease.ErrFenced
+		}
 		return err
 	})
+	assertOwnership := func(c context.Context) error {
+		if err := s.leases.Assert(c, leaseHandle); err != nil {
+			return err
+		}
+		if err := runstore.AssertOwnership(c, s.runs, owner); err != nil {
+			if errors.Is(err, runstore.ErrFenced) {
+				return lease.ErrFenced
+			}
+			return err
+		}
+		return nil
+	}
 
 	events := eventq.New(s.queueSize, s.queuePolicy)
 	senderStopped := make(chan struct{})
@@ -356,7 +454,7 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 				slog.Error("event_persist_failed", "run_id", runID, "batch_size", len(batch), "type", lastItem.ev.Type, "err", appendErr)
 				pCtx, pCancel := context.WithTimeout(context.Background(), 5*time.Second)
 				if latest, gerr := s.runs.GetByID(pCtx, runID); gerr == nil && !runstatus.Terminal(latest.Status) {
-					_ = s.runs.UpdateStatus(pCtx, runID, latest.Status, runstatus.Failed, "EVENT_PERSIST_FAILED", appendErr.Error())
+					_ = s.owned.UpdateStatusOwned(pCtx, owner, latest.Status, runstatus.Failed, "EVENT_PERSIST_FAILED", appendErr.Error())
 				}
 				pCancel()
 				payload, _ := json.Marshal(map[string]string{
@@ -459,10 +557,11 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 	emitter := events.Emitter()
 
 	extras := &agentrt.RunExtras{
-		Checkpoints:  checkpointSink,
-		Resume:       resumeState,
-		FencingToken: leaseHandle.Token,
-		RunID:        runID,
+		Checkpoints:     checkpointSink,
+		Resume:          resumeState,
+		FencingToken:    leaseHandle.Token,
+		RunID:           runID,
+		AssertOwnership: assertOwnership,
 	}
 
 	runCtx, span := otelx.Start(runExecCtx, otelx.SpanAgentRun,
@@ -472,7 +571,7 @@ func (s *EngineServer) Chat(req *agentpb.AgentRequest, stream agentpb.AgentEngin
 		attribute.String("llm.model", model),
 	)
 	runStart := time.Now()
-	result, runErr := s.runner.Run(runCtx, sessionID, "", def, history, req.GetUserMessage(), nil, emitter, extras)
+	result, runErr := s.runner.Run(runCtx, sessionID, "", def, history, userMessage, nil, emitter, extras)
 	runDur := time.Since(runStart).Seconds()
 	otelx.End(span, runErr)
 	if runErr != nil {

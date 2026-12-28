@@ -14,7 +14,7 @@ import (
 
 // Scanner 周期性查找租约已释放的陈旧非终态 run，标记后驱动 Resumer 续跑。
 type Scanner struct {
-	Runs     runstore.Store
+	Runs     runstore.OwnedStore
 	Leases   lease.Manager
 	OwnerID  string
 	StaleAge time.Duration
@@ -75,9 +75,18 @@ func (s *Scanner) scanOnce(ctx context.Context, wg *sync.WaitGroup) {
 			s.inFlight.Delete(r.ID)
 			continue
 		}
+		owner := runstore.Ownership{RunID: r.ID, Token: h.Token}
+		fresh, err := s.Runs.ClaimOwnership(ctx, owner)
+		if err != nil {
+			slog.Warn("recovery_claim_failed", "run_id", r.ID, "err", err)
+			_ = s.Leases.Release(ctx, h)
+			s.inFlight.Delete(r.ID)
+			continue
+		}
+		r = *fresh
 		from := r.Status
 		if from != runstatus.Recovering {
-			if err := s.Runs.UpdateStatus(ctx, r.ID, from, runstatus.Recovering, "", "stale owner; marked by recovery scanner"); err != nil {
+			if err := s.Runs.UpdateStatusOwned(ctx, owner, from, runstatus.Recovering, "", "stale owner; marked by recovery scanner"); err != nil {
 				slog.Warn("recovery_mark_failed", "run_id", r.ID, "from", from, "err", err)
 				_ = s.Leases.Release(ctx, h)
 				s.inFlight.Delete(r.ID)
@@ -112,7 +121,7 @@ func (s *Scanner) scanOnce(ctx context.Context, wg *sync.WaitGroup) {
 			defer renewCancel()
 			go s.renewLoop(renewCtx, handle, execCancel)
 
-			if err := s.Resumer.Resume(execCtx, &runCopy, handle); err != nil {
+			if err := s.Resumer.resumeOwned(execCtx, &runCopy, handle); err != nil {
 				slog.Warn("recovery_resume_err", "run_id", runCopy.ID, "err", err)
 			}
 		}()

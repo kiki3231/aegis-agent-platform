@@ -7,16 +7,17 @@
 #   .\scripts\drills\resource-leak-observe.ps1 -DurationSec 300 -IntervalSec 20 -Concurrency 50
 
 param(
-    [int]$DurationSec = 300,
-    [int]$IntervalSec = 20,
-    [int]$Concurrency = 50,
-    [int]$RequestsPerWave = 100,
+    [ValidateRange(1, 2147483647)][int]$DurationSec = 300,
+    [ValidateRange(1, 2147483647)][int]$IntervalSec = 20,
+    [ValidateRange(1, 2147483647)][int]$Concurrency = 50,
+    [ValidateRange(1, 2147483647)][int]$RequestsPerWave = 100,
     [string]$LbAddr = $(if ($env:AEGIS_ENGINE_LB_GRPC) { $env:AEGIS_ENGINE_LB_GRPC } else { "127.0.0.1:50050" }),
     [string]$MetricsA = $(if ($env:AEGIS_ENGINE_A_METRICS) { $env:AEGIS_ENGINE_A_METRICS } else { "" }),
     [string]$MetricsB = $(if ($env:AEGIS_ENGINE_B_METRICS) { $env:AEGIS_ENGINE_B_METRICS } else { "" })
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "common.ps1")
 $Root = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 Set-Location $Root
 
@@ -39,25 +40,30 @@ function Get-PromValue([string]$Text, [string]$Metric) {
     return $null
 }
 
-function Sample-Engine([string]$Name) {
+function Sample-Engine([string]$Name, [string]$MetricsUrl) {
     $cpu = ""; $mem = ""
+    $sampleErrors = [System.Collections.Generic.List[string]]::new()
     try {
-        $line = docker stats $Name --no-stream --format "{{.CPUPerc}}|{{.MemUsage}}" 2>$null
+        $line = Invoke-DrillCommand docker @("stats", $Name, "--no-stream", "--format", "{{.CPUPerc}}|{{.MemUsage}}")
         if ($line) {
             $parts = ($line | Out-String).Trim() -split "\|"
             if ($parts.Length -ge 2) { $cpu = $parts[0]; $mem = $parts[1] }
         }
-    } catch {}
+    } catch { $sampleErrors.Add($_.Exception.Message) }
     $goroutines = $null
     $alloc = $null
     # Prefer docker exec metrics (engines do not publish 9091 to host by default).
     try {
-        $body = docker exec $Name wget -qO- http://127.0.0.1:9091/metrics 2>$null | Out-String
+        $body = if ($MetricsUrl) {
+            (Invoke-WebRequest -Uri $MetricsUrl -UseBasicParsing -TimeoutSec 5).Content
+        } else {
+            Invoke-DrillCommand docker @("exec", $Name, "wget", "-qO-", "http://127.0.0.1:9091/metrics") | Out-String
+        }
         if ($body) {
             $goroutines = Get-PromValue $body "go_goroutines"
             $alloc = Get-PromValue $body "go_memstats_alloc_bytes"
         }
-    } catch {}
+    } catch { $sampleErrors.Add($_.Exception.Message) }
     return [pscustomobject]@{
         ts         = (Get-Date).ToString("o")
         name       = $Name
@@ -65,6 +71,7 @@ function Sample-Engine([string]$Name) {
         mem        = $mem
         goroutines = $goroutines
         alloc_bytes = $alloc
+        errors     = $sampleErrors -join " | "
     }
 }
 
@@ -73,18 +80,23 @@ $loadOut = New-Object System.Collections.Generic.List[string]
 $started = Get-Date
 $deadline = $started.AddSeconds($DurationSec)
 $wave = 0
+$loadFailures = 0
 
 while ((Get-Date) -lt $deadline) {
     $wave++
     Write-Host "-- wave $wave sample+load --"
-    $samples.Add((Sample-Engine "ap-engine-a")) | Out-Null
-    $samples.Add((Sample-Engine "ap-engine-b")) | Out-Null
+    $samples.Add((Sample-Engine "ap-engine-a" $MetricsA)) | Out-Null
+    $samples.Add((Sample-Engine "ap-engine-b" $MetricsB)) | Out-Null
 
     Push-Location (Join-Path $Root "agent-engine")
     try {
-        $out = & go run ./cmd/loadtest -addr $LbAddr -concurrency $Concurrency -requests $RequestsPerWave -timeout 60s 2>&1 | Out-String
+        $out = Invoke-DrillCommand go @("run", "./cmd/loadtest", "-addr", $LbAddr, "-concurrency", "$Concurrency", "-requests", "$RequestsPerWave", "-timeout", "60s") | Out-String
+        if ($out -notmatch "\bok=$RequestsPerWave\b" -or $out -notmatch '\bfail=0\b') { $loadFailures++ }
         $loadOut.Add(("wave={0}`n{1}" -f $wave, $out.Trim())) | Out-Null
         Write-Host ($out.Trim())
+    } catch {
+        $loadFailures++
+        $loadOut.Add(("wave={0}`n{1}" -f $wave, $_.Exception.Message)) | Out-Null
     } finally {
         Pop-Location
     }
@@ -96,8 +108,8 @@ while ((Get-Date) -lt $deadline) {
 }
 
 # Final sample after last wave
-$samples.Add((Sample-Engine "ap-engine-a")) | Out-Null
-$samples.Add((Sample-Engine "ap-engine-b")) | Out-Null
+$samples.Add((Sample-Engine "ap-engine-a" $MetricsA)) | Out-Null
+$samples.Add((Sample-Engine "ap-engine-b" $MetricsB)) | Out-Null
 
 $csvPath = Join-Path $ArtDir "samples.csv"
 $samples | Export-Csv -Path $csvPath -NoTypeInformation -Encoding UTF8
@@ -143,8 +155,9 @@ function TrendNote($sum) {
 $noteA = TrendNote $sumA
 $noteB = TrendNote $sumB
 # Pass = observation completed with metrics; "no sustained leak" only if both STABLE_OR_MILD
-$claimNoLeak = ($noteA -eq "STABLE_OR_MILD" -and $noteB -eq "STABLE_OR_MILD")
-$result = if ($samples.Count -ge 4) { "PASS_OBSERVED" } else { "FAIL" }
+$invalidSamples = @($samples | Where-Object { $null -eq $_.goroutines -or $null -eq $_.alloc_bytes -or -not $_.cpu -or -not $_.mem -or $_.errors }).Count
+$result = if ($samples.Count -ge 4 -and $wave -gt 0 -and $invalidSamples -eq 0 -and $loadFailures -eq 0) { "PASS_OBSERVED" } else { "FAIL" }
+$claimNoLeak = ($result -eq "PASS_OBSERVED" -and $noteA -eq "STABLE_OR_MILD" -and $noteB -eq "STABLE_OR_MILD")
 
 $recordPath = Join-Path $RecordDir "resource-leak-observe-$Stamp.md"
 $md = @"
@@ -154,6 +167,8 @@ $md = @"
 **Result:** $result
 **Window:** ${elapsed}s (requested ${DurationSec}s); interval ${IntervalSec}s
 **Load:** concurrency=$Concurrency requests/wave=$RequestsPerWave lb=``$LbAddr``
+**Failed load waves:** $loadFailures
+**Invalid samples:** $invalidSamples
 **Claim no sustained leak:** $(if ($claimNoLeak) { "SUPPORTED_BY_THIS_WINDOW" } else { "NOT_SUPPORTED" })
 
 ## Engine A

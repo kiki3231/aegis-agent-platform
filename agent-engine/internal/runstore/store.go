@@ -68,6 +68,9 @@ type CreateParams struct {
 	DefinitionHash     string
 	UserMessage        string
 	TraceID            string
+	// InitialCheckpoint is inserted atomically with a newly created run.
+	// Existing request IDs retain their original checkpoint and inputs.
+	InitialCheckpoint *Checkpoint
 }
 
 // Store 运行持久化接口。
@@ -88,4 +91,20 @@ type Store interface {
 	LatestCheckpoint(ctx context.Context, runID string) (*Checkpoint, error)
 	// ListNonTerminalUpdatedBefore 列出 updated_at < before 的非终态 run（恢复扫描用）。
 	ListNonTerminalUpdatedBefore(ctx context.Context, before time.Time) ([]Run, error)
+}
+
+// Ownership identifies a lease acquisition registered in durable storage.
+// A successful claim is required before an owned execution can mutate a run.
+type Ownership struct {
+	RunID string
+	Token int64
+}
+
+// OwnedStore adds durable fencing without changing legacy bootstrap methods.
+// Legacy mutations are authorized only while the stored token is zero.
+type OwnedStore interface {
+	Store
+	ClaimOwnership(ctx context.Context, owner Ownership) (*Run, error)
+	UpdateStatusOwned(ctx context.Context, owner Ownership, from, to runstatus.Status, errCode, errMsg string) error
+	SaveCheckpointOwned(ctx context.Context, owner Ownership, kind string, payload []byte) (Checkpoint, error)
 }

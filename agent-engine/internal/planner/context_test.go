@@ -2,6 +2,7 @@ package planner
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -54,6 +55,41 @@ func TestCompactOverBudget(t *testing.T) {
 	// 最近消息不动
 	if out[len(out)-1].Content != "r3" {
 		t.Errorf("保护区消息不应被压缩")
+	}
+}
+
+func TestCompactPreservesCompleteToolExchange(t *testing.T) {
+	for _, recentMessages := range []int{4, 5} {
+		t.Run(strconv.Itoa(recentMessages), func(t *testing.T) {
+			msgs := []llm.Message{
+				{Role: "system", Content: "system"},
+				{Role: "user", Content: strings.Repeat("long input", 50)},
+				{Role: "assistant", ToolCalls: []llm.ToolCall{{ID: "a"}, {ID: "b"}}},
+				{Role: "tool", ToolCallID: "a", Content: "one"},
+				{Role: "tool", ToolCallID: "b", Content: "two"},
+			}
+			for i := 0; i < recentMessages; i++ {
+				msgs = append(msgs, llm.Message{Role: "user", Content: "continue"})
+			}
+			out := NewContextManager(1, 1, nil).Compact(context.Background(), "s", msgs)
+			pending := make(map[string]bool)
+			for i, msg := range out {
+				if msg.Role == "assistant" {
+					for _, call := range msg.ToolCalls {
+						pending[call.ID] = true
+					}
+				}
+				if msg.Role == "tool" {
+					if !pending[msg.ToolCallID] {
+						t.Fatalf("orphan tool result at output[%d], call_id=%s", i, msg.ToolCallID)
+					}
+					delete(pending, msg.ToolCallID)
+				}
+			}
+			if len(pending) != 0 {
+				t.Fatalf("tool calls lost their results: %v", pending)
+			}
+		})
 	}
 }
 

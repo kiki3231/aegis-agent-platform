@@ -14,7 +14,7 @@ services:
       - pg_data:/var/lib/postgresql/data
       - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U agent -d agent_platform"]
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -88,7 +88,10 @@ services:
       KAFKA_BROKERS: kafka:9092
       KAFKA_TOPIC_DOC_INGEST: ${KAFKA_TOPIC_DOC_INGEST:-doc.ingest}
       KAFKA_GROUP_INGEST: ${KAFKA_GROUP_INGEST:-agent-ingest}
-      POSTGRES_DSN: postgres://agent:agent123@postgres:5432/agent_platform?sslmode=disable
+      POSTGRES_DSN: host=postgres port=5432 sslmode=disable
+      PGUSER: ${POSTGRES_USER:-agent}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-agent123}
+      PGDATABASE: ${POSTGRES_DB:-agent_platform}
       METRICS_ADDR: ":9093"
       CHUNK_MAX_RUNES: ${CHUNK_MAX_RUNES:-1200}
       EMBED_BASE_URL: ${EMBED_BASE_URL:-}
@@ -96,7 +99,7 @@ services:
       EMBED_MODEL: ${EMBED_MODEL:-text-embedding-3-small}
       EMBED_DIMS: ${EMBED_DIMS:-1536}
       EMBED_BATCH_SIZE: ${EMBED_BATCH_SIZE:-32}
-      EMBED_MODE: ${EMBED_MODE:-mock}
+      EMBED_MODE: ${EMBED_MODE:-}
     ports:
       - "9093:9093"
     depends_on:
@@ -170,9 +173,17 @@ services:
       GRPC_ADDR: ":50051"
       METRICS_ADDR: ":9091"
       REDIS_ADDR: redis:6379
-      POSTGRES_DSN: postgres://agent:agent123@postgres:5432/agent_platform?sslmode=disable
+      POSTGRES_DSN: host=postgres port=5432 sslmode=disable
+      PGUSER: ${POSTGRES_USER:-agent}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-agent123}
+      PGDATABASE: ${POSTGRES_DB:-agent_platform}
       ETCD_ADDR: etcd:2379
       ENGINE_OWNER_ID: engine-a
+      EMBED_BASE_URL: ${EMBED_BASE_URL:-}
+      EMBED_API_KEY: ${EMBED_API_KEY:-}
+      EMBED_MODEL: ${EMBED_MODEL:-text-embedding-3-small}
+      EMBED_DIMS: ${EMBED_DIMS:-1536}
+      EMBED_MODE: ${EMBED_MODE:-}
       LEASE_TTL: 30s
       # 压测/演练可覆盖：RATE_LIMIT_ENABLED=false docker compose up -d engine-a engine-b
       RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
@@ -201,9 +212,17 @@ services:
       GRPC_ADDR: ":50051"
       METRICS_ADDR: ":9091"
       REDIS_ADDR: redis:6379
-      POSTGRES_DSN: postgres://agent:agent123@postgres:5432/agent_platform?sslmode=disable
+      POSTGRES_DSN: host=postgres port=5432 sslmode=disable
+      PGUSER: ${POSTGRES_USER:-agent}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-agent123}
+      PGDATABASE: ${POSTGRES_DB:-agent_platform}
       ETCD_ADDR: etcd:2379
       ENGINE_OWNER_ID: engine-b
+      EMBED_BASE_URL: ${EMBED_BASE_URL:-}
+      EMBED_API_KEY: ${EMBED_API_KEY:-}
+      EMBED_MODEL: ${EMBED_MODEL:-text-embedding-3-small}
+      EMBED_DIMS: ${EMBED_DIMS:-1536}
+      EMBED_MODE: ${EMBED_MODE:-}
       LEASE_TTL: 30s
       RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
       OTEL_EXPORTER_OTLP_ENDPOINT: otel-collector:4317

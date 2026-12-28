@@ -3,6 +3,7 @@ package recovery
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -167,5 +168,65 @@ func TestScannerWithResumerCompletesStaleRun(t *testing.T) {
 	got, _ := runs.GetByID(ctx, run.ID)
 	if got.Status != runstatus.Succeeded {
 		t.Fatalf("status=%s want SUCCEEDED", got.Status)
+	}
+}
+
+func TestResumerPersistsConcurrentToolEventsInSequence(t *testing.T) {
+	ctx := context.Background()
+	runs := runstore.NewMemoryStore()
+	leases := lease.NewMemoryManager()
+	run, _, err := runs.CreateOrGet(ctx, runstore.CreateParams{
+		ID: "run-concurrent", RequestID: "req-concurrent", SessionID: "s-concurrent",
+		UserMessage: "run tools", DefinitionSnapshot: []byte(`{}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const toolCount = 64
+	calls := make([]llm.ToolCall, toolCount)
+	for i := range calls {
+		calls[i] = llm.ToolCall{ID: fmt.Sprintf("c%d", i), Function: llm.FunctionCall{Name: "work", Arguments: `{}`}}
+	}
+	script := &scriptedLLM{steps: []llm.Response{{ToolCalls: calls}, {Content: "done"}}}
+	loop := planner.NewReactLoop(script, tool.NewExecutor(nil, time.Second),
+		planner.NewContextManager(24000, 0.7, nil), planner.NewConfirmHub())
+	registry := tool.NewRegistry()
+	registry.Register(&tool.Tool{
+		Def:     tool.Definition{ID: 99, Name: "work", ReadOnly: true},
+		Handler: func(context.Context, json.RawMessage) (string, error) { return "ok", nil },
+	})
+	runner := agentrt.NewRunnerWith(registry, loop, agentrt.RunnerOptions{DefaultModel: "mock", AgentTimeout: 10 * time.Second})
+	handle, err := leases.Acquire(ctx, run.ID, "owner", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = leases.Release(ctx, handle) }()
+	resumer := &Resumer{
+		Runs: runs, Leases: leases, Runner: runner,
+		ParseDefinition: func([]byte) (*agentrt.Definition, error) {
+			return &agentrt.Definition{ToolIDs: []int64{99}, MaxIterations: 3}, nil
+		},
+	}
+	if err := resumer.Resume(ctx, run, handle); err != nil {
+		t.Fatal(err)
+	}
+	events, err := runs.ListEventsAfter(ctx, run.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != toolCount*2+2 {
+		t.Fatalf("persisted %d events, want %d", len(events), toolCount*2+2)
+	}
+	for i, event := range events {
+		if event.EventSeq != int64(i+1) {
+			t.Fatalf("event[%d].seq=%d, want %d", i, event.EventSeq, i+1)
+		}
+	}
+	latest, err := runs.GetByID(ctx, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if latest.Status != runstatus.Succeeded {
+		t.Fatalf("status=%s, want SUCCEEDED", latest.Status)
 	}
 }

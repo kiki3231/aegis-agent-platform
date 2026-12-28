@@ -27,16 +27,23 @@ type Config struct {
 
 // Runner 使用 kafka-go Reader 消费 doc.ingest（at-least-once：先处理再 CommitMessages）。
 type Runner struct {
-	Reader  *kafka.Reader
+	Reader  MessageReader
 	Handler Handler
 	Log     *slog.Logger
+}
+
+// MessageReader 保留消费循环所需的读取、提交与关闭操作。
+type MessageReader interface {
+	FetchMessage(context.Context) (kafka.Message, error)
+	CommitMessages(context.Context, ...kafka.Message) error
+	Close() error
 }
 
 func NewRunner(cfg Config, handler Handler, log *slog.Logger) *Runner {
 	if log == nil {
 		log = slog.Default()
 	}
-	r := kafka.NewReader(kafka.ReaderConfig{
+	r := newTopicReader(kafka.ReaderConfig{
 		Brokers:        cfg.Brokers,
 		Topic:          cfg.Topic,
 		GroupID:        cfg.GroupID,
@@ -45,7 +52,9 @@ func NewRunner(cfg Config, handler Handler, log *slog.Logger) *Runner {
 		MaxWait:        cfg.MaxWait,
 		CommitInterval: 0, // 手动提交，保证处理成功后再提交
 		StartOffset:    kafka.FirstOffset,
-	})
+		// 主题已有分区后的扩容仍需触发重新分配。
+		WatchPartitionChanges: true,
+	}, log)
 	return &Runner{Reader: r, Handler: handler, Log: log}
 }
 
@@ -63,26 +72,25 @@ func (r *Runner) Run(ctx context.Context) error {
 			}
 			return err
 		}
-		if err := r.Handler.Handle(ctx, msg.Value); err != nil {
-			var perm *ingest.PermanentError
-			if errors.As(err, &perm) {
-				r.Log.Error("ingest_permanent_error_commit",
+		for {
+			if err := r.Handler.Handle(ctx, msg.Value); err != nil {
+				var perm *ingest.PermanentError
+				if errors.As(err, &perm) {
+					r.Log.Error("ingest_permanent_error_commit",
+						"topic", msg.Topic, "partition", msg.Partition, "offset", msg.Offset, "err", err)
+					break
+				}
+				r.Log.Error("ingest_handle_failed",
 					"topic", msg.Topic, "partition", msg.Partition, "offset", msg.Offset, "err", err)
-				if cerr := r.Reader.CommitMessages(ctx, msg); cerr != nil {
-					r.Log.Error("ingest_commit_failed", "offset", msg.Offset, "err", cerr)
-					return cerr
+				// 同分区提交较大 offset 会确认此前消息，必须先重试当前消息。
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(time.Second):
 				}
 				continue
 			}
-			r.Log.Error("ingest_handle_failed",
-				"topic", msg.Topic, "partition", msg.Partition, "offset", msg.Offset, "err", err)
-			// 瞬时失败不提交 → at-least-once 重投；Inbox 防重复 chunk
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(time.Second):
-			}
-			continue
+			break
 		}
 		if err := r.Reader.CommitMessages(ctx, msg); err != nil {
 			r.Log.Error("ingest_commit_failed", "offset", msg.Offset, "err", err)

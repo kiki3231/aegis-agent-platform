@@ -42,9 +42,9 @@ public class KafkaDocIngestPublisher implements DocIngestPublisher, DisposableBe
     }
 
     @Override
-    public void publish(String messageId, String payloadJson) {
+    public void publish(String documentKey, String payloadJson) {
         try {
-            producer.send(new ProducerRecord<>(topic, messageId, payloadJson))
+            producer.send(new ProducerRecord<>(topic, documentKey, payloadJson))
                     .get(sendTimeoutSeconds, TimeUnit.SECONDS);
         } catch (Exception e) {
             throw new IllegalStateException("publish doc.ingest failed: " + e.getMessage(), e);

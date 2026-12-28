@@ -23,7 +23,7 @@ import (
 )
 
 type countingBatchStore struct {
-	runstore.Store
+	runstore.OwnedStore
 	batchCalls atomic.Int64
 	eventCount atomic.Int64
 }
@@ -31,7 +31,7 @@ type countingBatchStore struct {
 func (c *countingBatchStore) AppendEventsBatch(ctx context.Context, events []runstore.Event) error {
 	c.batchCalls.Add(1)
 	c.eventCount.Add(int64(len(events)))
-	return c.Store.AppendEventsBatch(ctx, events)
+	return c.OwnedStore.AppendEventsBatch(ctx, events)
 }
 
 type manyTokenLLM struct {
@@ -48,7 +48,7 @@ func (m *manyTokenLLM) Chat(_ context.Context, _ llm.Request, onChunk func(llm.S
 func TestChatTokenBatchingReducesWriteTx(t *testing.T) {
 	mr := miniredis.RunT(t)
 	leases := lease.NewRedisManagerFromClient(redis.NewClient(&redis.Options{Addr: mr.Addr()}))
-	store := &countingBatchStore{Store: runstore.NewMemoryStore()}
+	store := &countingBatchStore{OwnedStore: runstore.NewMemoryStore()}
 
 	hub := planner.NewConfirmHub()
 	exec := tool.NewExecutor(tool.LogAuditor{}, time.Second)

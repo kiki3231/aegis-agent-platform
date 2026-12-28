@@ -99,6 +99,9 @@ func (cm *ContextManager) Compact(ctx context.Context, sessionID string, msgs []
 		firstIdx = 1
 	}
 	protectFrom := len(msgs) - cm.keepRecent
+	for protectFrom > firstIdx && msgs[protectFrom].Role == "tool" {
+		protectFrom--
+	}
 	if protectFrom <= firstIdx {
 		return msgs // 太短，无可压缩
 	}
